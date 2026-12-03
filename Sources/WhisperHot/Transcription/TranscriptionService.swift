@@ -1,7 +1,6 @@
 import Foundation
 
-/// Language hint sent to the STT provider. `.auto` means "do not send a language parameter —
-/// let the provider detect".
+/// Language hint for recognition. Each provider maps `.auto` to its own detection option.
 enum TranscriptionLanguage: String, Codable, Equatable {
     case auto
     case en

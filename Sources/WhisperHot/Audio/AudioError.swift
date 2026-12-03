@@ -7,6 +7,8 @@ enum AudioError: LocalizedError {
     case invalidInputFormat
     case converterUnavailable
     case engineStartFailed(underlying: Error)
+    case recordingStopTimedOut
+    case incompleteRecording(String)
     case tapDrainTimedOut
 
     var errorDescription: String? {
@@ -23,6 +25,10 @@ enum AudioError: LocalizedError {
             return "Could not create audio converter for the current input format."
         case .engineStartFailed(let err):
             return "Audio engine failed to start: \(err.localizedDescription)"
+        case .recordingStopTimedOut:
+            return L10n.recordingStopTimedOut
+        case .incompleteRecording(let reason):
+            return L10n.incompleteRecording(reason)
         case .tapDrainTimedOut:
             return "Audio input callbacks did not finish in time while switching devices."
         }

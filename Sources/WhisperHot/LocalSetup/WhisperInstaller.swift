@@ -55,7 +55,7 @@ final class WhisperInstaller: ObservableObject {
         if findWhisperBinary() != nil, modelExists() {
             removeRetiredAutoInstalledModel()
             status = .installed
-            syncPreferences()
+            syncPreferences(replaceSelection: false)
         } else {
             status = .notInstalled
         }
@@ -102,7 +102,7 @@ final class WhisperInstaller: ObservableObject {
 
         if findWhisperBinary() != nil, modelExists() {
             removeRetiredAutoInstalledModel()
-            syncPreferences()
+            syncPreferences(replaceSelection: true)
             status = .installed
         } else {
             status = .failed(message: L10n.installFinishedFilesMissing)
@@ -253,12 +253,16 @@ final class WhisperInstaller: ObservableObject {
 
     // MARK: - Preferences sync
 
-    private func syncPreferences() {
-        if let binary = findWhisperBinary() {
+    private func syncPreferences(replaceSelection: Bool) {
+        // Opening Settings refreshes the managed install, while an explicit
+        // installation selects it. Respect paths chosen in the manual picker.
+        if let binary = findWhisperBinary(), replaceSelection || Preferences.localWhisperBinaryPath.isEmpty {
             UserDefaults.standard.set(binary, forKey: Preferences.Key.localWhisperBinaryPath)
         }
         let model = modelPath().path
-        if FileManager.default.fileExists(atPath: model) {
+        let selected = Preferences.localWhisperModelPath
+        let retired = modelsDir.appendingPathComponent(LocalWhisperModelArtifact.retiredFileName).path
+        if FileManager.default.fileExists(atPath: model), replaceSelection || selected.isEmpty || selected == retired {
             UserDefaults.standard.set(model, forKey: Preferences.Key.localWhisperModelPath)
         }
     }

@@ -18,6 +18,7 @@ struct TranscriptionCoordinator: Sendable {
     /// Run the full pipeline: transcribe → word replace → post-process.
     enum Outcome: Sendable {
         case success(TranscriptionResult)
+        case noSpeech
         case failure(String)
 
         /// Compact tag for log lines. Avoids dumping the full transcript or
@@ -26,6 +27,7 @@ struct TranscriptionCoordinator: Sendable {
         var logTag: String {
             switch self {
             case .success: return "success"
+            case .noSpeech: return "no-speech"
             case .failure: return "failure"
             }
         }
@@ -33,9 +35,13 @@ struct TranscriptionCoordinator: Sendable {
 
     func run(audioURL: URL, options: TranscriptionOptions) async -> Outcome {
         do {
+            if try RecordingSilenceDetector.isSilent(audioURL) { return .noSpeech }
+            try Task.checkCancellation()
             NSLog("WhisperHot: pipeline phase=stt-begin")
             let raw = try await service.transcribe(audioURL: audioURL, options: options)
             NSLog("WhisperHot: pipeline phase=stt-end (\(raw.text.count) chars, fallback=\(raw.usedOfflineFallback))")
+
+            try Task.checkCancellation()
 
             // Apply word replacements before post-processing
             let fixedText = wordReplacements.isEmpty
@@ -95,6 +101,7 @@ struct TranscriptionCoordinator: Sendable {
                 }
             }
 
+            try Task.checkCancellation()
             return .success(finalResult)
         } catch {
             NSLog("WhisperHot: pipeline phase=stt-failed %@", error.localizedDescription)
@@ -110,24 +117,26 @@ struct TranscriptionCoordinator: Sendable {
     static func fromPreferences(
         provider: TranscriptionProvider,
         recordingTarget: NSRunningApplication?,
-        wantsRawOutput: Bool
+        wantsRawOutput: Bool,
+        forceOnDevice: Bool = false
     ) -> TranscriptionCoordinator {
-        let primaryService = makeTranscriptionService(for: provider)
-        let localFallback = makeLocalFallbackIfReady()
-        // Timeout race only makes sense when primary is a cloud provider.
-        // If the user explicitly selected local whisper as primary, the
-        // timer would just fire on slow local transcriptions and start a
-        // duplicate local subprocess on the same audio. ADR-014 §Последствия.
-        let timeoutRaceEligible = provider != .localWhisper && Preferences.autoOfflineOnTimeout
-        let service: TranscriptionService = FallbackTranscriptionService(
-            primary: primaryService,
-            fallback: localFallback,
-            autoOfflineOnTimeout: timeoutRaceEligible,
-            autoOfflineTimeoutSeconds: Preferences.autoOfflineTimeoutSeconds
-        )
+        let localOnly = forceOnDevice || Preferences.onDeviceOnly
+        let selectedProvider: TranscriptionProvider = localOnly ? .localWhisper : provider
+        let primary = makeTranscriptionService(for: selectedProvider)
+        let service: TranscriptionService
+        if selectedProvider == .localWhisper {
+            service = primary
+        } else {
+            service = FallbackTranscriptionService(
+                primary: primary,
+                fallback: makeLocalFallbackIfReady(),
+                autoOfflineOnTimeout: Preferences.autoOfflineOnTimeout,
+                autoOfflineTimeoutSeconds: Preferences.autoOfflineTimeoutSeconds
+            )
+        }
 
         let skipPostProcessing = wantsRawOutput || !Preferences.postProcessingEnabled
-        let ppProvider = Preferences.ppProvider
+        let ppProvider: PostProcessingProvider = localOnly ? .localLLM : Preferences.ppProvider
 
         let postProcessor: LLMPostProcessor?
         let localLLMProcessor: LocalLLMProcessor?

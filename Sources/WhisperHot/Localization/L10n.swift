@@ -97,7 +97,14 @@ enum L10n {
     static var wipeAllAudio: String { lang == .ru ? "Удалить все аудиозаписи" : "Wipe all recorded audio now" }
     static var privacyNotes: String { lang == .ru ? "Заметки о приватности" : "Privacy notes" }
     static var privacyCloud: String { lang == .ru ? "Облачные провайдеры (OpenAI, OpenRouter, Groq, Polza.ai) получают ваше аудио. Выберите Local whisper.cpp для полностью офлайн транскрипции." : "Cloud providers (OpenAI, OpenRouter, Groq, Polza.ai) receive your audio. Pick Local whisper.cpp in Providers for fully offline transcription." }
-    static var privacyClipboard: String { lang == .ru ? "Менеджеры буфера обмена (Paste, Raycast, Alfred) захватят транскрипт. Отключите авто-вставку если это важно." : "Clipboard managers (Paste, Raycast, Alfred) will capture the transcript when it reaches the pasteboard. Disable auto-paste in Recording if that concerns you." }
+    static var privacyClipboard: String { lang == .ru ? "Результат попадает в системный буфер обмена, в том числе при выключенной автовставке. Менеджеры буфера могут сохранить копию." : "Results go to the system clipboard even with auto-paste off. Clipboard managers can keep a copy." }
+    static var onDeviceOnly: String { lang == .ru ? "Только на этом Mac" : "Only on this Mac" }
+    static var onDeviceOnlyHint: String { lang == .ru ? "Для новых записей используются локальный Whisper и, если включена обработка текста, локальный llama.cpp. Облачные настройки сохраняются." : "New recordings use local Whisper and, when text cleanup is enabled, local llama.cpp. Your cloud settings are saved." }
+    static var retryLocally: String { lang == .ru ? "Повторить локально и скопировать" : "Retry locally and copy" }
+    static var deleteFailedRecording: String { lang == .ru ? "Удалить нераспознанную запись" : "Delete failed recording" }
+    static var noSpeech: String { lang == .ru ? "Речь не обнаружена" : "No speech detected" }
+    static var copyFailed: String { lang == .ru ? "Не удалось скопировать текст. Запись доступна для повтора." : "Could not copy the text. You can retry the recording." }
+    static var retryCopied: String { lang == .ru ? "Результат скопирован" : "Transcript copied" }
     static var privacyFiles: String { lang == .ru ? "WAV файлы хранятся в ~/Library/Caches/WhisperHot/recordings/. API-ключи и ключ шифрования в macOS Keychain (iCloud синхронизация отключена)." : "Raw WAVs live in ~/Library/Caches/WhisperHot/recordings/. API keys and the history encryption key are in the macOS Keychain with iCloud sync disabled." }
 
     // MARK: - Menu items
@@ -200,6 +207,15 @@ enum L10n {
     }
 
     // MARK: - Recording / transcription banners (status menu)
+    static var recordingStopTimedOut: String {
+        lang == .ru ? "Не удалось вовремя завершить запись. Можно начать новую." : "The recording took too long to finish. You can start a new one."
+    }
+    static func incompleteRecording(_ reason: String) -> String {
+        lang == .ru ? "Запись неполная. \(reason)" : "The recording is incomplete. \(reason)"
+    }
+    static var audioBufferUnavailable: String {
+        lang == .ru ? "Не удалось выделить аудиобуфер." : "Could not allocate an audio buffer."
+    }
     static func recordingErrorBanner(_ message: String) -> String {
         lang == .ru ? "⚠ Ошибка записи: \(message)" : "⚠ Recording error: \(message)"
     }

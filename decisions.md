@@ -313,7 +313,7 @@
 
 - Sleep/wake более не теряет state приложения. UI после wake идёт через `idle` baseline.
 - Cloud STT / LLM cleanup залипают максимум на 180 секунд вместо `~∞`.
-- AudioRecorder теперь имеет публичный API `resetAfterWake()` — отдельный от `stopRecording()` контракт. `stopRecording` остаётся для clean teardown с гарантированным flush WAV header'а; `resetAfterWake` — для recovery где flush не critical, и main thread нельзя блокировать.
+- `resetAfterWake()` отбрасывает незавершённую запись. Для обычной остановки действует `stopRecording(completion:)`. По уточнению в #17 закрытие WAV идёт в фоне и ограничено общим сроком 2 с. В STT передаётся только успешно завершённый файл (SR-AUD-017).
 - `Process`-обёртки в `LocalWhisperProvider` / `LocalLLMProcessor` НЕ реагируют на `Task.cancel()` (continuation без cancellation handler). Subprocess продолжит работать после willSleep cancellation. Заметно только при выборе Local Whisper / Local LLM (cloud-only пользователей не касается). Tracked для отдельного фикса.
 - Нет UI / state-machine тестов на `MenuBarController`. Sleep/wake handler'ы протестированы в release build manual smoke pass'ом, не automated tests. Project status.md F006 фиксирует gap.
 
@@ -517,10 +517,9 @@ output. Поэтому `inputNode.auAudioUnit.deviceID` возвращает id 
 `writerQueue`/`tapGroup` нарушает изоляцию из ADR-015 ровно в одном
 контролируемом месте; альтернатива — новая очередь поверх того же
 `AVAudioFile` — это гонка на записи в один файл. `stopRecording()` на
-give-up-пути запрещён: один из режимов отказа — заклинивший tap-callback, а
-`stopRecording()` ждёт `tapGroup` на main thread и подвесил бы меню-бар;
-`handleAutoStop()` всё равно выбрасывает дубль, так что чистый flush WAV
-там ничего не даёт.
+give-up-пути запрещён. На этом пути миграция уже отказала, и
+`handleAutoStop()` отбрасывает неполный дубль. Ограниченное фоновое
+завершение WAV (SR-AUD-017, #17) применяется к обычной остановке.
 
 **Последствия.**
 

@@ -6,6 +6,7 @@ import Foundation
 /// reads via the typed accessors below.
 public enum Preferences {
     enum Key {
+        static let onDeviceOnly = "WhisperHot.onDeviceOnly"
         static let provider = "WhisperHot.provider"
         static let modelOpenAI = "WhisperHot.modelOpenAI"
         static let modelOpenRouter = "WhisperHot.modelOpenRouter"
@@ -158,7 +159,12 @@ public enum Preferences {
 
     // MARK: - Typed accessors (for non-SwiftUI consumers)
 
+    static var onDeviceOnly: Bool {
+        UserDefaults.standard.bool(forKey: Key.onDeviceOnly)
+    }
+
     static var provider: TranscriptionProvider {
+        if onDeviceOnly { return .localWhisper }
         let raw = UserDefaults.standard.string(forKey: Key.provider) ?? Defaults.provider
         return TranscriptionProvider(rawValue: raw) ?? .openai
     }
@@ -252,6 +258,7 @@ public enum Preferences {
     }
 
     static var ppProvider: PostProcessingProvider {
+        if onDeviceOnly { return .localLLM }
         let raw = UserDefaults.standard.string(forKey: Key.postProcessingProvider) ?? Defaults.postProcessingProvider
         return PostProcessingProvider(rawValue: raw) ?? .openRouter
     }

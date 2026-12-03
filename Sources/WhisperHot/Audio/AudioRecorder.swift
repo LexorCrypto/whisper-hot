@@ -4,32 +4,12 @@ import os
 
 final class AudioRecorder: NSObject {
     private struct ActiveSession: @unchecked Sendable {
-        /// Monotonic ID assigned at session-creation time. Stale tap
-        /// callbacks from a previous session capture this session strongly,
-        /// so they end up writing to their own audioFile/writerQueue —
-        /// they never leak into a successor session's WAV. The ID is kept
-        /// for diagnostics and so `stopRecording()` can log which session
-        /// it's draining.
         let id: UInt64
         let converter: AVAudioConverter
-        let audioFile: AVAudioFile
         let inputFormat: AVAudioFormat
-        let outputURL: URL
-
-        /// Tap-callback synchronization. Created fresh for each
-        /// `startRecording()` so an abandoned session whose callback
-        /// wedged forever (the `resetAfterWake()` motivating case) cannot
-        /// poison the next session's `stopRecording()`. A successor created
-        /// by a mid-recording device switch deliberately INHERITS the group:
-        /// it is the same take, and the old tap is already drained by then.
-        let tapGroup: DispatchGroup
-
-        /// Serial disk-I/O queue. Same isolation rationale: a stuck
-        /// `audioFile.write` block on a previous queue does not block the
-        /// next session's drain. Inherited across a device switch, because
-        /// both sessions write to the same `audioFile` and their writes MUST
-        /// stay ordered on one queue.
-        let writerQueue: DispatchQueue
+        /// Device migration shares this output. A new take owns a fresh
+        /// file, writer queue and tap group.
+        let output: RecordingOutput
     }
 
     /// Monotonic counter for session IDs. Main-thread only; incremented in
@@ -42,7 +22,7 @@ final class AudioRecorder: NSObject {
 
     /// Thread-safe snapshot of the most recent RMS value sampled from the tap.
     var currentRMS: Float {
-        rmsLock.withLock { $0 }
+        sessionLock.withLock { $0?.output }?.rms.withLock { $0 } ?? 0
     }
 
     /// Fired on the main queue when recording stops unexpectedly (config change, error).
@@ -57,7 +37,8 @@ final class AudioRecorder: NSObject {
     /// `CADefaultDeviceAggregate-*` that wraps **both** default input and
     /// default output, so AirPlay / screen mirroring (output → TV) poisons
     /// a live engine even when the microphone id is unchanged.
-    private var engine = AVAudioEngine()
+    private var engine: AVAudioEngine?
+    private var inputTap = RecordingTap()
     /// True while a device switch is in flight (notification seen, engine not
     /// yet re-bound). Coalesces the burst of configuration-change
     /// notifications a single Bluetooth connect produces.
@@ -83,17 +64,6 @@ final class AudioRecorder: NSObject {
     // Safe for the real-time audio thread: no stalls from priority inversion the way
     // pthread_mutex / NSLock could cause.
     private let sessionLock = OSAllocatedUnfairLock<ActiveSession?>(initialState: nil)
-    private let rmsLock = OSAllocatedUnfairLock<Float>(initialState: 0)
-
-    // Per-session DispatchGroup / DispatchQueue live on `ActiveSession` —
-    // see the comments on those fields for why they MUST NOT be shared
-    // across unrelated recordings. Sharing them was the bug
-    // `resetAfterWake()` would otherwise create: a wedged tap callback or
-    // stuck writer block from session N would poison session N+1's
-    // `stopRecording()` drain. The one deliberate exception is the successor
-    // session minted by a mid-recording device switch, which is the same take
-    // continuing on a different microphone.
-
     private var configurationObserver: NSObjectProtocol?
 
     private let outputFormat: AVAudioFormat = {
@@ -106,8 +76,8 @@ final class AudioRecorder: NSObject {
     }()
 
     deinit {
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        inputTap.detach()?()
+        engine?.stop()
         removeConfigurationObserver()
     }
 
@@ -127,7 +97,7 @@ final class AudioRecorder: NSObject {
         // Fresh engine every take: screen mirroring / AirPlay rewires the
         // HAL aggregate without changing the default input device id, and
         // there is no configuration observer while idle.
-        rebuildEngine()
+        let engine = rebuildEngine()
 
         let url = try Self.makeOutputURL()
         let inputNode = engine.inputNode
@@ -165,18 +135,11 @@ final class AudioRecorder: NSObject {
         }
 
         sessionCounter &+= 1
-        let myID = sessionCounter
         let newSession = ActiveSession(
-            id: myID,
+            id: sessionCounter,
             converter: converter,
-            audioFile: file,
             inputFormat: inputFormat,
-            outputURL: url,
-            tapGroup: DispatchGroup(),
-            writerQueue: DispatchQueue(
-                label: "com.aleksejsupilin.WhisperHot.audio.writer.\(myID)",
-                qos: .userInitiated
-            )
+            output: RecordingOutput(file: file)
         )
 
         sessionLock.withLock { $0 = newSession }
@@ -186,7 +149,7 @@ final class AudioRecorder: NSObject {
         // the lock-protected slot, an in-flight callback still has its own
         // session and writes to its own audioFile via its own writerQueue.
         // No leakage into the next session's WAV.
-        inputNode.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak self, session = newSession] buffer, _ in
+        inputTap.install(on: inputNode, format: inputFormat) { [weak self, session = newSession] buffer, _ in
             self?.processTapBuffer(buffer, session: session)
         }
 
@@ -195,10 +158,10 @@ final class AudioRecorder: NSObject {
         do {
             try engine.start()
         } catch {
-            inputNode.removeTap(onBus: 0)
-            newSession.tapGroup.wait()
-            removeConfigurationObserver()
             sessionLock.withLock { $0 = nil }
+            discardEngine()
+            // Unlink this failed take. Any write already in flight only owns
+            // the old descriptor and cannot write into a subsequent take.
             try? FileManager.default.removeItem(at: url)
             throw AudioError.engineStartFailed(underlying: error)
         }
@@ -207,60 +170,42 @@ final class AudioRecorder: NSObject {
         return url
     }
 
-    @discardableResult
-    func stopRecording() throws -> URL {
-        dispatchPrecondition(condition: .onQueue(.main))
-
+    /// Detaches the take synchronously. Only a successfully closed WAV is
+    /// delivered to the caller. The retired engine never touches a new take.
+    @MainActor
+    func stopRecording(completion: @escaping @MainActor (Result<URL, Error>) -> Void) {
         guard isRecording else {
-            throw AudioError.notRecording
+            completion(.failure(AudioError.notRecording))
+            return
         }
 
         invalidatePendingDeviceSwitch()
-
-        // Teardown ordering:
-        // 1. removeTap  — ask AVAudioEngine to stop scheduling new tap callbacks.
-        // 2. Capture the live session and clear the slot — the writer queue
-        //    and tap group we drain below belong to THIS session.
-        // 3. session.tapGroup.wait  — explicitly wait for any tap callbacks
-        //    that are already in flight (or whose input buffer was already
-        //    in the pipeline before removeTap). Since the group is
-        //    per-session, a wedged callback on a previously abandoned
-        //    session cannot poison this drain.
-        // 4. session.writerQueue.sync{}  — drain the serial writer queue;
-        //    all `writerQueue.async` calls the taps made were enqueued
-        //    before their `tapGroup.leave()`, so they are now guaranteed
-        //    to run before this marker.
-        // 5. Drop the captured session — now nothing references the
-        //    AVAudioFile besides the local `finished`, so returning
-        //    deallocates it and flushes the WAV header.
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
         removeConfigurationObserver()
-
-        let finished: ActiveSession? = sessionLock.withLock { slot in
+        let retired = engine
+        engine = nil
+        let finished = sessionLock.withLock { slot in
             let captured = slot
             slot = nil
             return captured
         }
-
-        guard let finished else {
-            isRecording = false
-            throw AudioError.notRecording
-        }
-
-        finished.tapGroup.wait()
-        finished.writerQueue.sync { }
-
-        rmsLock.withLock { $0 = 0 }
         isRecording = false
-        return finished.outputURL
+
+        guard let finished, let retired else {
+            completion(.failure(AudioError.notRecording))
+            return
+        }
+        let removeTap = inputTap.detach()
+        finished.output.finish(stoppingEngine: {
+            removeTap?()
+            retired.stop()
+        }, completion: completion)
     }
 
     // MARK: - Tap processing (real-time audio thread)
 
     private func processTapBuffer(_ buffer: AVAudioPCMBuffer, session: ActiveSession) {
-        session.tapGroup.enter()
-        defer { session.tapGroup.leave() }
+        session.output.tapGroup.enter()
+        defer { session.output.tapGroup.leave() }
 
         // A callback that was queued by AVAudioEngine BEFORE removeTap can
         // still fire after `stopRecording()` (or `resetAfterWake()`) has
@@ -274,11 +219,12 @@ final class AudioRecorder: NSObject {
         guard isLive else { return }
 
         let rms = Self.computeRMS(buffer: buffer)
-        rmsLock.withLock { $0 = rms }
+        session.output.rms.withLock { $0 = rms }
 
         let ratio = outputFormat.sampleRate / session.inputFormat.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio + 1024)
         guard let outBuffer = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else {
+            reportFailure(L10n.audioBufferUnavailable, in: session)
             return
         }
 
@@ -297,64 +243,42 @@ final class AudioRecorder: NSObject {
         guard status != .error, error == nil else {
             NSLog("WhisperHot: converter error")
             let msg = error?.localizedDescription ?? "unknown converter error"
-            DispatchQueue.main.async { [weak self] in self?.onRecordingError?(msg) }
+            reportFailure(msg, in: session)
             return
         }
 
-        // The converted buffer is handed off to the session's serial writer
-        // queue. Because writerQueue.async is called before tapGroup.leave(),
-        // stopRecording's session.tapGroup.wait() guarantees no new writes
-        // will be enqueued after it returns.
-        let file = session.audioFile
-        session.writerQueue.async {
-            do {
-                try file.write(from: outBuffer)
-            } catch {
-                NSLog("WhisperHot: audio write error")
-                let msg = error.localizedDescription
-                DispatchQueue.main.async { [weak self] in self?.onRecordingError?(msg) }
-            }
+        session.output.write(outBuffer) { [weak self] message in
+            self?.notifyRecordingError(message, in: session)
+        }
+    }
+
+    private func reportFailure(_ message: String, in session: ActiveSession) {
+        session.output.recordError(message)
+        notifyRecordingError(message, in: session)
+    }
+
+    private func notifyRecordingError(_ message: String, in session: ActiveSession) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.sessionLock.withLock({ $0?.output === session.output }) else { return }
+            self.onRecordingError?(message)
         }
     }
 
     // MARK: - Sleep / wake and device-switch recovery
 
-    /// Best-effort, non-blocking reset of any in-flight session. Designed
-    /// for the sleep/wake recovery path: after the kernel suspends the
-    /// process, AVAudioEngine can come back in a zombie state where a
-    /// queued tap callback is wedged or `engine.stop()` is in a partial
-    /// teardown. The normal `stopRecording()` waits on `tapGroup` and
-    /// `writerQueue` from the main thread to flush the WAV cleanly — but
-    /// if either queue is wedged, that wait deadlocks the menu bar app.
-    /// This method NEVER waits on those queues. A still-in-flight tap
-    /// closure already captured the `ActiveSession` strongly, so it can
-    /// keep writing to the WAV until ARC reclaims it; we just need the
-    /// engine and the lock-protected slot back to a sane state so the
-    /// next `startRecording()` attempt doesn't hit `alreadyRecording`.
-    ///
-    /// Also the give-up path of a failed device switch: one of the ways that
-    /// switch fails is a wedged tap callback, and `stopRecording()` would
-    /// then block the menu bar on `tapGroup.wait()` forever. `handleAutoStop`
-    /// discards the take either way, so the clean WAV flush buys nothing here.
-    ///
-    /// Safe to call when no session is active (idempotent no-op). Caller
-    /// is responsible for treating any orphan WAV as discardable; the
-    /// retention sweeper will clean it up.
+    /// Abandon the current take without waiting for the engine, taps or disk.
+    /// Outstanding writes still belong to its own WAV and retention policy.
     func resetAfterWake() {
         dispatchPrecondition(condition: .onQueue(.main))
         invalidatePendingDeviceSwitch()
-        // Rebuild rather than merely stop: after a suspend the engine can come
-        // back bound to a device that no longer exists, and a stale binding
-        // makes every later `startRecording()` fail with `invalidInputFormat`.
-        rebuildEngine()
         let captured: ActiveSession? = sessionLock.withLock { slot in
             let prior = slot
             slot = nil
             return prior
         }
-        rmsLock.withLock { $0 = 0 }
         isRecording = false
-        if let url = captured?.outputURL {
+        discardEngine()
+        if let url = captured?.output.url {
             NSLog("WhisperHot: audio recorder reset, orphaned WAV %@", url.path)
         }
     }
@@ -366,12 +290,14 @@ final class AudioRecorder: NSObject {
         // and overwriting the token without unregistering would leak an
         // observer that keeps handling later notifications.
         removeConfigurationObserver()
+        guard let engine else { return }
         configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
             object: engine,
             queue: .main
-        ) { [weak self] _ in
-            self?.handleConfigurationChange()
+        ) { [weak self, weak engine] _ in
+            guard let self, let engine, self.engine === engine else { return }
+            self.handleConfigurationChange()
         }
     }
 
@@ -403,8 +329,8 @@ final class AudioRecorder: NSObject {
 
         // Detach right away — the old device may already be gone, and we do
         // not want its half-formed buffers landing in the WAV.
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        inputTap.detach()?()
+        engine?.stop()
         attemptDeviceSwitch(attempt: 0, generation: deviceSwitchGeneration)
     }
 
@@ -473,7 +399,7 @@ final class AudioRecorder: NSObject {
             throw AudioError.notRecording
         }
 
-        rebuildEngine()
+        let engine = rebuildEngine()
         let inputNode = engine.inputNode
         let inputFormat = inputNode.outputFormat(forBus: 0)
         guard Self.isUsableFormat(inputFormat) else {
@@ -489,7 +415,7 @@ final class AudioRecorder: NSObject {
         // immediately unless a callback is genuinely wedged; in that case we
         // must not hand its AVAudioFile to a second tap.
         sessionLock.withLock { $0 = nil }
-        guard current.tapGroup.wait(timeout: .now() + Self.tapDrainTimeout) == .success else {
+        guard current.output.tapGroup.wait(timeout: .now() + Self.tapDrainTimeout) == .success else {
             sessionLock.withLock { $0 = current }
             throw AudioError.tapDrainTimedOut
         }
@@ -498,15 +424,12 @@ final class AudioRecorder: NSObject {
         let successor = ActiveSession(
             id: sessionCounter,
             converter: converter,
-            audioFile: current.audioFile,
             inputFormat: inputFormat,
-            outputURL: current.outputURL,
-            tapGroup: current.tapGroup,
-            writerQueue: current.writerQueue
+            output: current.output
         )
         sessionLock.withLock { $0 = successor }
 
-        inputNode.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak self, session = successor] buffer, _ in
+        inputTap.install(on: inputNode, format: inputFormat) { [weak self, session = successor] buffer, _ in
             self?.processTapBuffer(buffer, session: session)
         }
         installConfigurationObserver()
@@ -516,7 +439,7 @@ final class AudioRecorder: NSObject {
         } catch {
             // `successor` stays in the slot: it owns the same WAV as `current`,
             // so the next retry picks the take up from exactly here.
-            inputNode.removeTap(onBus: 0)
+            inputTap.detach()?()
             removeConfigurationObserver()
             throw AudioError.engineStartFailed(underlying: error)
         }
@@ -540,9 +463,7 @@ final class AudioRecorder: NSObject {
     // MARK: - Input device binding
 
     /// Tears the current engine down and replaces it with a fresh instance,
-    /// which resolves the default input **and** output devices anew. Never
-    /// waits on the tap or writer queues, so it is also safe on the
-    /// wake-recovery path.
+    /// which resolves the default input and output devices anew.
     ///
     /// We do not ask the engine which device it is on: `AVAudioEngine` on
     /// macOS drives a private `CADefaultDeviceAggregate-*` wrapping both
@@ -551,12 +472,24 @@ final class AudioRecorder: NSObject {
     /// materialized unit fails with `-10851`. A fresh engine is the
     /// recovery that also covers AirPlay / screen mirroring, which moves
     /// output without changing the input device id.
-    private func rebuildEngine() {
+    private func rebuildEngine() -> AVAudioEngine {
         removeConfigurationObserver()
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        engine = AVAudioEngine()
-        NSLog("WhisperHot: rebuilt audio engine")
+        inputTap.detach()?()
+        engine?.stop()
+        let fresh = AVAudioEngine()
+        engine = fresh
+        return fresh
+    }
+
+    private func discardEngine() {
+        removeConfigurationObserver()
+        guard let retired = engine else { return }
+        engine = nil
+        let removeTap = inputTap.detach()
+        DispatchQueue.global(qos: .userInitiated).async {
+            removeTap?()
+            retired.stop()
+        }
     }
 
     private static func isUsableFormat(_ format: AVAudioFormat) -> Bool {
@@ -600,5 +533,24 @@ final class AudioRecorder: NSObject {
         }
         let meanSquare = sum / Float(frameLength * channelCount)
         return sqrtf(meanSquare)
+    }
+}
+
+/// Main-thread ownership of the tap on bus zero. During a device switch an
+/// engine may exist without a tap (format retry, failed start, or teardown).
+/// Detach transfers removal of this particular node to a single caller.
+struct RecordingTap {
+    private var node: AVAudioNode?
+
+    mutating func install(on node: AVAudioNode, format: AVAudioFormat, block: @escaping AVAudioNodeTapBlock) {
+        precondition(self.node == nil)
+        node.installTap(onBus: 0, bufferSize: 4096, format: format, block: block)
+        self.node = node
+    }
+
+    mutating func detach() -> (() -> Void)? {
+        guard let node else { return nil }
+        self.node = nil
+        return { node.removeTap(onBus: 0) }
     }
 }

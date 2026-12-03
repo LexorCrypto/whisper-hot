@@ -28,7 +28,7 @@ final class WordReplacementTests: XCTestCase {
 
     func testApplyReplacesAllOccurrences() {
         let r = WordReplacement(from: "x", to: "y")
-        XCTAssertEqual(r.apply(to: "xxx"), "yyy")
+        XCTAssertEqual(r.apply(to: "x, x! xxx x"), "y, y! xxx y")
     }
 
     func testApplyEmptyFromIsNoOp() {
@@ -78,15 +78,48 @@ final class WordReplacementTests: XCTestCase {
         XCTAssertEqual(WordReplacement.applyAll(rules, to: text), text)
     }
 
-    /// Pins the current production behavior: replacements are substring-based,
-    /// not word-bounded. With the default `пуш → push` rule, ordinary Russian
-    /// words like `пушка` (cannon) get mangled into `pushка`. This is a known
-    /// limitation that is acceptable today for a personal app — the test exists
-    /// so any future change to word-boundary matching is a deliberate decision,
-    /// not a silent regression.
-    func testApplyAllDefaultsCorruptSubstringMatches() {
-        let raw = "у меня пушка"
-        let result = WordReplacement.applyAll(WordReplacement.defaults, to: raw)
-        XCTAssertEqual(result, "у меня pushка")
+    func testDefaultRulesPreserveRussianWordsAndHyphenatedCompounds() {
+        let raw = "Пушка, пульт, кодексы, пуш-уведомление, супер‑пуш, пуш2, а_пуш. ПУШ—пул!"
+        XCTAssertEqual(WordReplacement.applyAll(WordReplacement.defaults, to: raw),
+                       "Пушка, пульт, кодексы, пуш-уведомление, супер‑пуш, пуш2, а_пуш. push—pull!")
+    }
+
+    func testLongerPhrasesAndExplicitHyphenatedRulesWin() {
+        let rules = [
+            WordReplacement(from: "код", to: "code"),
+            WordReplacement(from: "ревью", to: "review"),
+            WordReplacement(from: "код ревью", to: "CR"),
+            WordReplacement(from: "код-ревью", to: "CR")
+        ]
+        XCTAssertEqual(WordReplacement.applyAll(rules, to: "код, КОД РЕВЬЮ, код-ревью и ревью"),
+                       "code, CR, CR и review")
+    }
+
+    func testOverlappingPhrasesWithDifferentStartsUseLongestMatch() {
+        let rules = [
+            WordReplacement(from: "код", to: "code"),
+            WordReplacement(from: "код ревью", to: "CR"),
+            WordReplacement(from: "ревью запроса изменений", to: "PR review")
+        ]
+        XCTAssertEqual(WordReplacement.applyAll(rules, to: "код ревью запроса изменений"),
+                       "code PR review")
+        XCTAssertEqual(WordReplacement.applyAll(WordReplacement.defaults, to: "пул-реквест, ПУЛ РЕКВЕСТ, пул"),
+                       "pull request, pull request, pull")
+        let repeated = [WordReplacement(from: "x x", to: "pair"), WordReplacement(from: "one x", to: "first")]
+        XCTAssertEqual(WordReplacement.applyAll(repeated, to: "one x x x"), "first pair")
+    }
+
+    func testCustomRulesPreserveLiteralPunctuationAndUserOrder() {
+        let rules = [
+            WordReplacement(from: "имя", to: "C++"),
+            WordReplacement(from: "C++", to: #"$1\path"#)
+        ]
+        XCTAssertEqual(WordReplacement.applyAll(rules, to: "(имя)"), #"($1\path)"#)
+        XCTAssertEqual(WordReplacement(from: "...", to: "…").apply(to: "да..."), "да…")
+    }
+
+    func testCombiningMarksRemainPartOfWordAndEquivalentSpellingsMatch() {
+        let rule = WordReplacement(from: "café", to: "coffee")
+        XCTAssertEqual(rule.apply(to: "CAFE\u{301}, cafés"), "coffee, cafés")
     }
 }

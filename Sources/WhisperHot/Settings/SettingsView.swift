@@ -49,6 +49,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 struct SettingsView: View {
     private let embeddedSection: SettingsSection?
 
+    @AppStorage(Preferences.Key.onDeviceOnly) private var onDeviceOnly = false
     @AppStorage(Preferences.Key.provider) private var provider: TranscriptionProvider = .openai
     @AppStorage(Preferences.Key.modelOpenAI) private var modelOpenAI: String = Preferences.Defaults.modelOpenAI
     @AppStorage(Preferences.Key.modelOpenRouter) private var modelOpenRouter: String = Preferences.Defaults.modelOpenRouter
@@ -319,57 +320,64 @@ struct SettingsView: View {
 
     private var providersTab: some View {
         Form {
-            Section(L10n.sectionCloudProvider) {
-                Picker(L10n.provider, selection: $provider) {
-                    // Show cloud providers only; local whisper has its own section below
-                    ForEach(TranscriptionProvider.allCases.filter { $0 != .localWhisper }) { p in
-                        Text(p.displayName).tag(p)
-                    }
-                }
-                Text(L10n.providerDescription(for: provider))
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+            Section {
+                Toggle(L10n.onDeviceOnly, isOn: $onDeviceOnly)
+                Text(L10n.onDeviceOnlyHint).font(.caption).foregroundColor(.secondary)
             }
 
-            switch provider {
-            case .openai:
-                apiKeyAndModelSection(
-                    title: "OpenAI",
-                    account: .openAI,
-                    binding: $openAIKey,
-                    status: $openAIStatus,
-                    placeholder: "sk-..."
-                )
-            case .openRouter:
-                apiKeyAndModelSection(
-                    title: "OpenRouter",
-                    account: .openRouter,
-                    binding: $openRouterKey,
-                    status: $openRouterStatus,
-                    placeholder: "sk-or-..."
-                )
-            case .groq:
-                apiKeyAndModelSection(
-                    title: "Groq",
-                    account: .groq,
-                    binding: $groqKey,
-                    status: $groqStatus,
-                    placeholder: "gsk_..."
-                )
-            case .polzaAI:
-                Section("Polza.ai API Key") {
-                    apiKeyControls(
-                        account: .polzaAI,
-                        binding: $polzaAIKey,
-                        status: $polzaAIStatus,
-                        placeholder: "plz_..."
+            if !onDeviceOnly {
+                Section(L10n.sectionCloudProvider) {
+                    Picker(L10n.provider, selection: $provider) {
+                        // Show cloud providers only; local whisper has its own section below
+                        ForEach(TranscriptionProvider.allCases.filter { $0 != .localWhisper }) { p in
+                            Text(p.displayName).tag(p)
+                        }
+                    }
+                    Text(L10n.providerDescription(for: provider))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+
+                switch provider {
+                case .openai:
+                    apiKeyAndModelSection(
+                        title: "OpenAI",
+                        account: .openAI,
+                        binding: $openAIKey,
+                        status: $openAIStatus,
+                        placeholder: "sk-..."
                     )
+                case .openRouter:
+                    apiKeyAndModelSection(
+                        title: "OpenRouter",
+                        account: .openRouter,
+                        binding: $openRouterKey,
+                        status: $openRouterStatus,
+                        placeholder: "sk-or-..."
+                    )
+                case .groq:
+                    apiKeyAndModelSection(
+                        title: "Groq",
+                        account: .groq,
+                        binding: $groqKey,
+                        status: $groqStatus,
+                        placeholder: "gsk_..."
+                    )
+                case .polzaAI:
+                    Section("Polza.ai API Key") {
+                        apiKeyControls(
+                            account: .polzaAI,
+                            binding: $polzaAIKey,
+                            status: $polzaAIStatus,
+                            placeholder: "plz_..."
+                        )
+                    }
+                    Section("Polza.ai Model") {
+                        modelPicker
+                    }
+                case .localWhisper:
+                    EmptyView() // handled in the permanent section below
                 }
-                Section("Polza.ai Model") {
-                    modelPicker
-                }
-            case .localWhisper:
-                EmptyView() // handled in the permanent section below
             }
 
             // Always-visible local whisper section at the bottom
@@ -405,10 +413,11 @@ struct SettingsView: View {
             Toggle(
                 L10n.useLocalTranscription,
                 isOn: Binding(
-                    get: { provider == .localWhisper },
+                    get: { onDeviceOnly || provider == .localWhisper },
                     set: { newValue in provider = newValue ? .localWhisper : .openai }
                 )
             )
+            .disabled(onDeviceOnly)
 
             // Status + one-click install
             HStack {
@@ -502,12 +511,16 @@ struct SettingsView: View {
             }
 
             Section(L10n.providers) {
-                Picker(L10n.ppProvider, selection: $ppProvider) {
-                    ForEach(PostProcessingProvider.allCases) { p in
-                        Text(p.displayName).tag(p)
+                if onDeviceOnly {
+                    LabeledContent(L10n.ppProvider, value: PostProcessingProvider.localLLM.displayName)
+                } else {
+                    Picker(L10n.ppProvider, selection: $ppProvider) {
+                        ForEach(PostProcessingProvider.allCases) { p in
+                            Text(p.displayName).tag(p)
+                        }
                     }
+                    .disabled(!postProcessingEnabled)
                 }
-                .disabled(!postProcessingEnabled)
 
                 ppModelSection
                     .disabled(!postProcessingEnabled)
@@ -609,7 +622,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var ppModelSection: some View {
-        switch ppProvider {
+        switch onDeviceOnly ? .localLLM : ppProvider {
         case .openRouter:
             TextField("OpenRouter model", text: $postProcessingModel, prompt: Text("openai/gpt-4o-mini"))
                 .textFieldStyle(.roundedBorder)

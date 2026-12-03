@@ -1,150 +1,61 @@
 import Foundation
 
-/// Runs whisper.cpp's CLI binary as a subprocess on the raw WAV we already
-/// wrote to disk. Fully offline — no bytes leave the user's machine.
-///
-/// The user must install whisper.cpp (e.g. `brew install whisper-cpp` or
-/// build from source) and download a GGML model, then point Preferences
-/// at both the binary and the model file via Settings.
+/// Runs the selected local whisper.cpp CLI. The stock Homebrew CLI can load
+/// the model during recording, then receive the finalized WAV on stdin.
 final class LocalWhisperProvider: TranscriptionService {
     private let binaryPath: String
     private let modelPath: String
+    private let preparation: WhisperCLIPreparation
 
-    init(binaryPath: String, modelPath: String) {
+    init(binaryPath: String, modelPath: String, preparation: WhisperCLIPreparation = .shared) {
         self.binaryPath = binaryPath
         self.modelPath = modelPath
+        self.preparation = preparation
+    }
+
+    @discardableResult
+    func prepare(options: TranscriptionOptions) -> UUID {
+        preparation.prepare(command(for: options))
+    }
+
+    static func cancelPreparation(_ id: UUID) {
+        WhisperCLIPreparation.shared.cancel(id)
     }
 
     func transcribe(audioURL: URL, options: TranscriptionOptions) async throws -> TranscriptionResult {
+        try Task.checkCancellation()
         guard !binaryPath.isEmpty, FileManager.default.isExecutableFile(atPath: binaryPath) else {
             throw TranscriptionError.localBinaryNotFound(path: binaryPath)
         }
         guard !modelPath.isEmpty, FileManager.default.isReadableFile(atPath: modelPath) else {
             throw TranscriptionError.localModelNotFound(path: modelPath)
         }
-
-        // Sanity-check the audio file — keeps error messages consistent
-        // with the cloud providers even though we don't upload anything.
         guard FileManager.default.isReadableFile(atPath: audioURL.path) else {
-            throw TranscriptionError.audioFileUnreadable(
-                underlying: NSError(
-                    domain: "WhisperHot.LocalWhisperProvider",
-                    code: -1,
-                    userInfo: [NSLocalizedDescriptionKey: "Audio file not readable"]
-                )
-            )
+            throw TranscriptionError.audioFileUnreadable(underlying: CocoaError(.fileReadNoSuchFile))
         }
 
-        let binaryPathCopy = binaryPath
-        let modelPathCopy = modelPath
-
-        var arguments: [String] = [
-            "-m", modelPathCopy,
-            "-f", audioURL.path,
-            "-nt",          // no timestamps — just the transcript text
-            "-np"           // no print progress / non-essential output
-        ]
-        if options.language != .auto {
-            arguments.append(contentsOf: ["-l", options.language.rawValue])
-        }
-        if let prompt = options.prompt, !prompt.isEmpty {
-            arguments.append(contentsOf: ["--prompt", prompt])
-        }
-        let finalArguments = arguments
-
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<TranscriptionResult, Error>) in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: binaryPathCopy)
-            process.arguments = finalArguments
-
-            let stdoutPipe = Pipe()
-            let stderrPipe = Pipe()
-            process.standardOutput = stdoutPipe
-            process.standardError = stderrPipe
-
-            let stdoutBuffer = DataBuffer()
-            let stderrBuffer = DataBuffer()
-
-            // Drain both pipes CONCURRENTLY with the child process so its
-            // stdout/stderr can never saturate the kernel pipe buffer and
-            // deadlock it mid-transcribe. readabilityHandler fires on a
-            // private Dispatch queue every time data arrives (or an empty
-            // chunk signals EOF, which is our cue to clear the handler and
-            // leave the drain group).
-            let drainGroup = DispatchGroup()
-            drainGroup.enter()
-            drainGroup.enter()
-
-            stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
-                let chunk = handle.availableData
-                if chunk.isEmpty {
-                    handle.readabilityHandler = nil
-                    drainGroup.leave()
-                    return
-                }
-                stdoutBuffer.append(chunk)
-            }
-            stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-                let chunk = handle.availableData
-                if chunk.isEmpty {
-                    handle.readabilityHandler = nil
-                    drainGroup.leave()
-                    return
-                }
-                stderrBuffer.append(chunk)
-            }
-
-            process.terminationHandler = { proc in
-                // Block here until both pipes hit EOF. drainGroup.wait runs
-                // on the termination-handler's private queue, which is
-                // independent of the readabilityHandler queues, so this
-                // cannot deadlock.
-                drainGroup.wait()
-
-                let outData = stdoutBuffer.snapshot()
-                let errData = stderrBuffer.snapshot()
-
-                guard proc.terminationStatus == 0 else {
-                    let errText = String(data: errData, encoding: .utf8) ?? "<unreadable stderr>"
-                    continuation.resume(
-                        throwing: TranscriptionError.localProcessFailed(
-                            exitCode: proc.terminationStatus,
-                            stderr: errText
-                        )
-                    )
-                    return
-                }
-
-                let stdoutText = String(data: outData, encoding: .utf8) ?? ""
-                let text = stdoutText.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else {
-                    continuation.resume(throwing: TranscriptionError.emptyTranscript)
-                    return
-                }
-
-                let modelName = URL(fileURLWithPath: modelPathCopy).lastPathComponent
-                continuation.resume(
-                    returning: TranscriptionResult(
-                        text: text,
-                        providerModel: "local/\(modelName)"
-                    )
-                )
-            }
-
+        let command = command(for: options)
+        let model = "local/\(URL(fileURLWithPath: modelPath).lastPathComponent)"
+        if let child = await preparation.take(command) {
             do {
-                try process.run()
+                let text = try await child.transcript(feeding: audioURL)
+                return TranscriptionResult(text: text, providerModel: model)
             } catch {
-                // Tear down the pipe drains we just set up so they can't fire
-                // after we've resumed the continuation with the failure.
-                stdoutPipe.fileHandleForReading.readabilityHandler = nil
-                stderrPipe.fileHandleForReading.readabilityHandler = nil
-                continuation.resume(
-                    throwing: TranscriptionError.localProcessFailed(
-                        exitCode: -1,
-                        stderr: error.localizedDescription
-                    )
-                )
+                child.cancel()
+                try Task.checkCancellation()
+                // A replaced binary, broken pipe, or CLI without WAV-stdin
+                // support still has the original file-based invocation.
             }
         }
+
+        try Task.checkCancellation()
+        let child = try WhisperCLIProcess(command: command, audioFile: audioURL)
+        let text = try await child.transcript(feeding: nil)
+        return TranscriptionResult(text: text, providerModel: model)
+    }
+
+    private func command(for options: TranscriptionOptions) -> WhisperCLICommand {
+        WhisperCLICommand(binaryPath: binaryPath, modelPath: modelPath,
+                          language: options.language.rawValue, prompt: options.prompt)
     }
 }
