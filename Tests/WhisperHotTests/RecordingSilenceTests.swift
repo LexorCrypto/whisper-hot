@@ -31,7 +31,7 @@ final class RecordingSilenceTests: XCTestCase {
 
     func testSilentAndEmptyRecordingsStopBeforeRecognition() async throws {
         let recognizer = Recognizer()
-        let coordinator = TranscriptionCoordinator(service: recognizer, postProcessor: nil,
+        let coordinator = TranscriptionCoordinator(service: recognizer,
                                                    localLLMProcessor: nil, postProcessingOptions: nil,
                                                    wordReplacements: [])
         for frames: AVAudioFrameCount in [0, 9_000] {
@@ -46,7 +46,7 @@ final class RecordingSilenceTests: XCTestCase {
 
     func testQuietestNonzeroSampleInFinalChunkReachesRecognition() async throws {
         let recognizer = Recognizer()
-        let coordinator = TranscriptionCoordinator(service: recognizer, postProcessor: nil,
+        let coordinator = TranscriptionCoordinator(service: recognizer,
                                                    localLLMProcessor: nil, postProcessingOptions: nil,
                                                    wordReplacements: [])
         let url = try wav(frames: 9_001, lastSample: 1)

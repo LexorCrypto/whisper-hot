@@ -4,6 +4,7 @@ import AppKit
 final class OnboardingWindowController: NSObject, NSWindowDelegate {
     static let hasShownKey = "WhisperHot.hasShownOnboarding"
 
+    private let openLocalModelSetup: () -> Void
     private let permissions: PermissionsCoordinator
     private var window: NSWindow?
     private var previousApp: NSRunningApplication?
@@ -13,10 +14,13 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
     private var axStatusLabel: NSTextField?
     private var axActionButton: NSButton?
 
+    private var modelStatusLabel: NSTextField?
+    private var modelSetupButton: NSButton?
     private var refreshTimer: Timer?
 
-    init(permissions: PermissionsCoordinator) {
+    init(permissions: PermissionsCoordinator, openLocalModelSetup: @escaping () -> Void) {
         self.permissions = permissions
+        self.openLocalModelSetup = openLocalModelSetup
         super.init()
     }
 
@@ -48,7 +52,7 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        newWindow.title = "Welcome to WhisperHot"
+        newWindow.title = L10n.onboardingTitle
         newWindow.isReleasedWhenClosed = false
         newWindow.center()
         newWindow.delegate = self
@@ -56,13 +60,13 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
         let content = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 400))
         newWindow.contentView = content
 
-        let titleLabel = NSTextField(labelWithString: "WhisperHot needs two permissions")
+        let titleLabel = NSTextField(labelWithString: L10n.onboardingTitle)
         titleLabel.font = .systemFont(ofSize: 18, weight: .semibold)
         titleLabel.frame = NSRect(x: 24, y: 350, width: 492, height: 24)
         content.addSubview(titleLabel)
 
         let subtitleLabel = NSTextField(
-            labelWithString: "Grant both to enable voice transcription and auto-paste into the active app."
+            labelWithString: L10n.localProcessingPrivacy
         )
         subtitleLabel.font = .systemFont(ofSize: 13)
         subtitleLabel.textColor = .secondaryLabelColor
@@ -70,13 +74,13 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
         content.addSubview(subtitleLabel)
 
         // Microphone row
-        let micTitle = NSTextField(labelWithString: "Microphone")
+        let micTitle = NSTextField(labelWithString: L10n.mainMicPermission)
         micTitle.font = .systemFont(ofSize: 14, weight: .semibold)
         micTitle.frame = NSRect(x: 24, y: 272, width: 200, height: 20)
         content.addSubview(micTitle)
 
         let micDescription = NSTextField(
-            labelWithString: "Required to capture the audio you want to transcribe."
+            labelWithString: L10n.microphonePurpose
         )
         micDescription.font = .systemFont(ofSize: 12)
         micDescription.textColor = .secondaryLabelColor
@@ -90,7 +94,7 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
         self.micStatusLabel = micStatus
 
         let micButton = NSButton(
-            title: "Request Access",
+            title: L10n.mainRequestAccess,
             target: self,
             action: #selector(handleMicAction)
         )
@@ -100,13 +104,13 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
         self.micActionButton = micButton
 
         // Accessibility row
-        let axTitle = NSTextField(labelWithString: "Accessibility")
+        let axTitle = NSTextField(labelWithString: L10n.mainAccessibilityPermission)
         axTitle.font = .systemFont(ofSize: 14, weight: .semibold)
         axTitle.frame = NSRect(x: 24, y: 170, width: 200, height: 20)
         content.addSubview(axTitle)
 
         let axDescription = NSTextField(
-            labelWithString: "Required to paste the transcript into whichever app currently has focus."
+            labelWithString: L10n.accessibilityPurpose
         )
         axDescription.font = .systemFont(ofSize: 12)
         axDescription.textColor = .secondaryLabelColor
@@ -120,7 +124,7 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
         self.axStatusLabel = axStatus
 
         let axButton = NSButton(
-            title: "Open Settings",
+            title: L10n.mainOpenSettings,
             target: self,
             action: #selector(handleAccessibilityAction)
         )
@@ -129,17 +133,20 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
         content.addSubview(axButton)
         self.axActionButton = axButton
 
-        // Footer
-        let footer = NSTextField(
-            labelWithString: "You can re-open this window from the WhisperHot menu at any time."
-        )
-        footer.font = .systemFont(ofSize: 11)
-        footer.textColor = .tertiaryLabelColor
-        footer.frame = NSRect(x: 24, y: 42, width: 492, height: 18)
-        content.addSubview(footer)
+        let modelStatus = NSTextField(labelWithString: "")
+        modelStatus.font = .systemFont(ofSize: 13)
+        modelStatus.frame = NSRect(x: 24, y: 67, width: 320, height: 20)
+        content.addSubview(modelStatus)
+        modelStatusLabel = modelStatus
+
+        let setupButton = NSButton(title: L10n.mainConfigureProviders, target: self, action: #selector(handleModelSetup))
+        setupButton.bezelStyle = .rounded
+        setupButton.frame = NSRect(x: 345, y: 63, width: 171, height: 28)
+        content.addSubview(setupButton)
+        modelSetupButton = setupButton
 
         let closeButton = NSButton(
-            title: "Done",
+            title: L10n.mainReadyPill,
             target: self,
             action: #selector(closeOnboarding)
         )
@@ -164,35 +171,40 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
     }
 
     private func refreshStates() {
+        let modelReady = Preferences.isLocalWhisperReady
+        modelStatusLabel?.stringValue = modelReady ? L10n.mainLocalReady : L10n.mainLocalNotReady
+        modelStatusLabel?.textColor = modelReady ? .systemGreen : .labelColor
+        modelSetupButton?.isHidden = modelReady
+
         let micState = permissions.microphoneState()
         switch micState {
         case .granted:
-            micStatusLabel?.stringValue = "✓ Granted"
+            micStatusLabel?.stringValue = L10n.mainGranted
             micStatusLabel?.textColor = .systemGreen
-            micActionButton?.title = "Granted"
+            micActionButton?.title = L10n.mainGranted
             micActionButton?.isEnabled = false
         case .denied:
-            micStatusLabel?.stringValue = "✗ Denied — change it in System Settings"
+            micStatusLabel?.stringValue = L10n.mainDenied
             micStatusLabel?.textColor = .systemRed
-            micActionButton?.title = "Open Settings"
+            micActionButton?.title = L10n.mainOpenSettings
             micActionButton?.isEnabled = true
         case .notDetermined:
-            micStatusLabel?.stringValue = "Not requested yet"
+            micStatusLabel?.stringValue = L10n.mainNotRequested
             micStatusLabel?.textColor = .secondaryLabelColor
-            micActionButton?.title = "Request Access"
+            micActionButton?.title = L10n.mainRequestAccess
             micActionButton?.isEnabled = true
         }
 
         let axGranted = permissions.accessibilityGranted()
         if axGranted {
-            axStatusLabel?.stringValue = "✓ Granted"
+            axStatusLabel?.stringValue = L10n.mainGranted
             axStatusLabel?.textColor = .systemGreen
-            axActionButton?.title = "Granted"
+            axActionButton?.title = L10n.mainGranted
             axActionButton?.isEnabled = false
         } else {
-            axStatusLabel?.stringValue = "Not granted — enable WhisperHot in System Settings"
+            axStatusLabel?.stringValue = L10n.mainNotGranted
             axStatusLabel?.textColor = .systemOrange
-            axActionButton?.title = "Open Settings"
+            axActionButton?.title = L10n.mainOpenSettings
             axActionButton?.isEnabled = true
         }
     }
@@ -221,6 +233,12 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
         previousApp = nil
         permissions.promptAccessibility()
         permissions.openAccessibilitySettings()
+    }
+
+    @objc private func handleModelSetup() {
+        previousApp = nil
+        window?.close()
+        openLocalModelSetup()
     }
 
     @objc private func closeOnboarding() {

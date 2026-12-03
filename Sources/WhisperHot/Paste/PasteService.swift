@@ -54,7 +54,7 @@ final class PasteService {
         //    of any guard failure below. If the pasteboard refuses the write,
         //    bail before synthesizing Cmd+V — otherwise we would paste stale
         //    or empty contents into the target.
-        guard writePasteboard(text: text) else {
+        guard Self.copy(text) else {
             return .pasteboardWriteFailed
         }
 
@@ -109,9 +109,9 @@ final class PasteService {
 
     // MARK: - Private
 
-    private func writePasteboard(text: String) -> Bool {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
+    @discardableResult
+    static func copy(_ text: String, to pasteboard: NSPasteboard = .general) -> Bool {
+        pasteboard.prepareForNewContents(with: .currentHostOnly)
         return pasteboard.setString(text, forType: .string)
     }
 

@@ -61,9 +61,11 @@ final class IndicatorViewModel: ObservableObject {
     /// Switch to transcribing mode: keep the panel visible with a
     /// waiting animation but stop reading RMS from the microphone.
     func startTranscribing() {
+        if mode == .recording, let startDate { elapsed = Date().timeIntervalSince(startDate) }
         mode = .transcribing
         rms = 0
-        // Keep timer running for elapsed time + animation
+        timer?.invalidate()
+        timer = nil
     }
 
     func stop() {
@@ -75,6 +77,15 @@ final class IndicatorViewModel: ObservableObject {
         rms = 0
         elapsed = 0
         destination = nil
+    }
+
+    var elapsedLabel: String {
+        let seconds = Int(elapsed)
+        return String(format: "%02d:%02d", seconds / 60, seconds % 60)
+    }
+
+    var statusLabel: String {
+        mode == .transcribing ? L10n.mainStatusTranscribing : L10n.mainStatusRecording
     }
 
     private func tick() {

@@ -1,34 +1,36 @@
+import AppKit
 import XCTest
 @testable import WhisperHotLib
 
 final class OnDeviceDictationTests: XCTestCase {
     @MainActor
-    func testOnDeviceModeAndLocalRetryIgnoreCloudProviders() {
+    func testNormalAndRawRoutesIgnorePersistedCloudSettings() {
         let defaults = UserDefaults.standard
         let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
         defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
-        var settings = original
-        settings[Preferences.Key.provider] = TranscriptionProvider.groq.rawValue
-        settings[Preferences.Key.postProcessingProvider] = PostProcessingProvider.openAI.rawValue
-        settings[Preferences.Key.postProcessingEnabled] = true
-        settings[Preferences.Key.onDeviceOnly] = true
-        defaults.setVolatileDomain(settings, forName: UserDefaults.argumentDomain)
+        var legacy = original
+        legacy["WhisperHot.provider"] = "groq"
+        legacy["WhisperHot.postProcessingProvider"] = "custom"
+        legacy["WhisperHot.customEndpointURL"] = "https://example.invalid"
+        legacy["WhisperHot.onDeviceOnly"] = false
+        legacy["WhisperHot.autoOfflineOnTimeout"] = false
+        legacy[Preferences.Key.postProcessingEnabled] = true
+        defaults.setVolatileDomain(legacy, forName: UserDefaults.argumentDomain)
 
-        XCTAssertEqual(Preferences.provider, .localWhisper)
-        XCTAssertEqual(Preferences.ppProvider, .localLLM)
-        let strict = TranscriptionCoordinator.fromPreferences(provider: .groq, recordingTarget: nil, wantsRawOutput: false)
-        XCTAssertTrue(strict.service is LocalWhisperProvider)
-        XCTAssertNil(strict.postProcessor)
-        XCTAssertNotNil(strict.localLLMProcessor)
+        let ordinary = TranscriptionCoordinator.fromPreferences(route: DictationRoute(), recordingTarget: nil)
+        XCTAssertTrue(ordinary.service is LocalWhisperProvider)
+        XCTAssertNotNil(ordinary.localLLMProcessor)
+        let raw = TranscriptionCoordinator.fromPreferences(route: DictationRoute(raw: true), recordingTarget: nil)
+        XCTAssertTrue(raw.service is LocalWhisperProvider)
+        XCTAssertNil(raw.localLLMProcessor)
+    }
 
-        settings[Preferences.Key.onDeviceOnly] = false
-        defaults.setVolatileDomain(settings, forName: UserDefaults.argumentDomain)
-        XCTAssertEqual(Preferences.provider, .groq)
-        XCTAssertEqual(Preferences.ppProvider, .openAI)
-        let retry = TranscriptionCoordinator.fromPreferences(provider: .groq, recordingTarget: nil, wantsRawOutput: true, forceOnDevice: true)
-        XCTAssertTrue(retry.service is LocalWhisperProvider)
-        XCTAssertNil(retry.postProcessor)
-        XCTAssertNil(retry.localLLMProcessor)
+    @MainActor
+    func testLocalCopyPreservesUnicodeText() {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(PasteService.copy("Локально • Swift", to: board))
+        XCTAssertEqual(board.string(forType: .string), "Локально • Swift")
     }
 
     func testFailedRecordingsRespectWipeAndRetention() throws {

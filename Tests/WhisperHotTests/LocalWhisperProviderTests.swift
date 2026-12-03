@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 @testable import WhisperHotLib
@@ -62,6 +63,81 @@ final class LocalWhisperProviderTests: XCTestCase {
             XCTFail("Cancelled transcription returned a result")
         } catch is CancellationError {}
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.directory.appendingPathComponent("retried").path))
+        let pidText = try String(contentsOf: marker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let pid = try XCTUnwrap(pid_t(pidText))
+        XCTAssertEqual(kill(pid, 0), -1, "the directly launched CLI must be gone")
+    }
+
+    func testCancellationOverridesCustomCLIExitStatusAndStderr() async throws {
+        let fixture = try Fixture()
+        let task = Task { try await fixture.transcribe(.init(prompt: "wait in file mode")) }
+        let marker = fixture.directory.appendingPathComponent("waiting")
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: marker.path) {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Cancelled custom CLI returned a result")
+        } catch is CancellationError {}
+        let pidText = try String(contentsOf: marker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let pid = try XCTUnwrap(pid_t(pidText))
+        XCTAssertEqual(kill(pid, 0), -1)
+    }
+
+    func testCancelledReadDoesNotWaitForExitedWrappersChild() async throws {
+        try await assertOrphanCancelled(prompt: "orphan")
+    }
+
+    func testCancellationTerminatesSilentChildAfterWrapperExit() async throws {
+        try await assertOrphanCancelled(prompt: "silent orphan")
+    }
+
+    private func assertOrphanCancelled(prompt: String) async throws {
+        let fixture = try Fixture()
+        let ended = expectation(description: "cancel releases inherited output pipes")
+        let task = Task {
+            defer { ended.fulfill() }
+            do {
+                _ = try await fixture.transcribe(.init(prompt: prompt))
+                XCTFail("Cancelled transcription returned a result")
+            } catch is CancellationError {}
+            catch { XCTFail("Unexpected error: \(error)") }
+        }
+
+        // The helper also observes this file and has its own time limit, so
+        // it can finish independently even if the cancellation assertion fails.
+        let finish = fixture.directory.appendingPathComponent("release")
+        defer { try? Data().write(to: finish) }
+        let marker = fixture.directory.appendingPathComponent("orphan")
+        var ids: [pid_t] = []
+        for _ in 0..<200 {
+            ids = (try? String(contentsOf: marker, encoding: .utf8))?
+                .split(whereSeparator: { $0.isWhitespace }).compactMap { pid_t($0) } ?? []
+            if ids.count == 2, kill(ids[0], 0) == -1, errno == ESRCH { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        guard ids.count == 2 else {
+            task.cancel()
+            XCTFail("Wrapper did not start its helper")
+            return
+        }
+        XCTAssertEqual(kill(ids[0], 0), -1, "fixture wrapper must already have exited")
+        XCTAssertEqual(kill(ids[1], 0), 0, "fixture child must still hold the pipes")
+        task.cancel()
+        await fulfillment(of: [ended], timeout: 2)
+        for _ in 0..<200 where kill(ids[1], 0) == 0 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(kill(ids[1], 0), -1, "owned helper must be gone even when it never writes to a pipe")
+    }
+
+    func testSuccessfulWrapperPreservesDelayedLargeOutputThroughEOF() async throws {
+        let fixture = try Fixture()
+        let sample = String(repeating: "a", count: 160_000)
+        try Data(sample.utf8).write(to: fixture.audio)
+        let result = try await fixture.transcribe(.init(prompt: "delayed output"))
+        XCTAssertEqual(result.text, "first " + sample + " tail")
     }
 
     private final class Fixture: @unchecked Sendable {
@@ -92,13 +168,35 @@ final class LocalWhisperProviderTests: XCTestCase {
                   *) shift ;;
                 esac
             done
+            if [ "$prompt" = "wait in file mode" ]; then
+                printf 'custom error' >&2
+                echo "$$" > "${model%/*}/waiting"
+                exec /bin/sleep 10
+            fi
+            if [ "$prompt" = orphan ] || [ "$prompt" = "silent orphan" ]; then
+                (
+                    i=0
+                    while [ ! -e "${model%/*}/release" ] && [ "$i" -lt 200 ]; do
+                        if [ "$prompt" = orphan ]; then printf . >&2 || exit 0; fi
+                        /bin/sleep 0.05
+                        i=$((i + 1))
+                    done
+                ) &
+                echo "$$ $!" > "${model%/*}/orphan"
+                exit 0
+            fi
+            if [ "$prompt" = "delayed output" ]; then
+                printf 'first '
+                (/bin/sleep 0.1; /bin/cat "$input"; printf ' tail') &
+                exit 0
+            fi
             if [ "$input" = "-" ]; then
                 [ "$output" = "/dev/null" ] || exit 0
                 [ "$prompt" != "reject stdin" ] || exit 42
                 source=stdin
                 data=$(/bin/cat)
                 if [ "$prompt" = wait ]; then
-                    : > "${model%/*}/waiting"
+                    echo "$$" > "${model%/*}/waiting"
                     exec /bin/sleep 15
                 fi
             else

@@ -117,9 +117,7 @@ struct TranscriptHistoryView: View {
     }
 
     private func copy(_ record: TranscriptRecord) {
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        _ = pb.setString(record.text, forType: .string)
+        PasteService.copy(record.text)
     }
 
     private func confirmClear() {

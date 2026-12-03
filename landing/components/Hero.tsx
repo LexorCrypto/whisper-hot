@@ -205,9 +205,8 @@ export default function Hero() {
                 <span className="text-gradient">Говори. Текст появляется сам.</span>
               </h1>
               <p className="mt-6 max-w-xl text-lg text-fg-dim">
-                WhisperHot — локальное macOS-приложение для speech-to-text: живёт прямо на
-                твоём Mac и не требует ничего лишнего для запуска. Нажми ⌥⌘5, говори — и
-                транскрипт сам вставится в любое поле там, где стоит курсор.
+                Поставь курсор в нужное поле и нажми ⌥⌘5. После записи WhisperHot
+                распознает речь на твоём Mac и вставит текст у курсора. Диктовка работает офлайн.
               </p>
 
               <div className="mt-8 flex flex-wrap items-center gap-2">
@@ -256,7 +255,7 @@ export default function Hero() {
               </div>
 
               <p className="mt-5 text-xs text-fg-mute">
-                macOS 13+ · Apple Silicon · нотаризовано Apple · рекомендуем Groq
+                macOS 13+ · Apple Silicon · нотаризовано Apple
               </p>
             </div>
           </Reveal>

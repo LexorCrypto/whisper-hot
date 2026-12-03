@@ -38,7 +38,7 @@ final class LocalWhisperProvider: TranscriptionService {
         let model = "local/\(URL(fileURLWithPath: modelPath).lastPathComponent)"
         if let child = await preparation.take(command) {
             do {
-                let text = try await child.transcript(feeding: audioURL)
+                let text = try await child.output(input: .file(audioURL))
                 return TranscriptionResult(text: text, providerModel: model)
             } catch {
                 child.cancel()
@@ -49,9 +49,20 @@ final class LocalWhisperProvider: TranscriptionService {
         }
 
         try Task.checkCancellation()
-        let child = try WhisperCLIProcess(command: command, audioFile: audioURL)
-        let text = try await child.transcript(feeding: nil)
-        return TranscriptionResult(text: text, providerModel: model)
+        do {
+            let child = try command.launch(audioFile: audioURL)
+            let text = try await child.output()
+            return TranscriptionResult(text: text, providerModel: model)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch OfflineCommand.Failure.emptyOutput {
+            throw TranscriptionError.emptyTranscript
+        } catch OfflineCommand.Failure.exited(let code, let message) {
+            throw TranscriptionError.localProcessFailed(exitCode: code, stderr: message)
+        } catch {
+            try Task.checkCancellation()
+            throw TranscriptionError.localProcessFailed(exitCode: -1, stderr: error.localizedDescription)
+        }
     }
 
     private func command(for options: TranscriptionOptions) -> WhisperCLICommand {

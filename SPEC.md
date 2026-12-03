@@ -5,7 +5,13 @@
 **Статус:** Draft
 **Источник требований:** [`PRD.md`](PRD.md) — «что и зачем» (15 модулей раздела 3, 67 критериев приёмки раздела 6, нефункциональные требования раздела 4)
 **Источник структуры кода:** [`ARCHITECTURE.md`](ARCHITECTURE.md) — карта модулей, data flow, threading model; этот документ **не дублирует** её, а добавляет нормативные контракты поверх описанной там структуры
-**Текущая версия продукта:** 0.11.0 (`VERSION:1`, `Resources/Info.plist:22`, `CHANGELOG.md:5`, `landing/lib/version.ts:1` — все четыре источника версии синхронизированы на момент написания)
+**Версия сборки** указана в [VERSION](VERSION).
+
+## Действующий контракт диктовки от 3 декабря 2026 года
+
+Звук, словарные подсказки, инструкции для правки и текст диктовки обрабатываются только на Mac. Обычная диктовка и повтор используют локальный whisper.cpp. При включённой постобработке текст получает локальный llama.cpp. Буфер обмена для результата ограничен текущим Mac. Сеть используется по явной команде для установки движка, скачивания модели или проверки версии. Эти операции не получают содержимое диктовки.
+
+Упоминания выбора сетевого STT/LLM, передачи на внешний endpoint, ключей сервисов и автоматического перехода из облака в офлайн ниже описывают прежние версии. Режимы, требования и критерии приёмки с таким поведением заменены решением ADR-020. [Журнал решений](decisions.md#adr-020--голос-и-текст-диктовки-остаются-на-mac).
 
 ## Как читать этот документ
 
@@ -155,7 +161,7 @@ graph TD
 ### 3.3 Transcription + Providers
 
 - **Ответственность.** Единый протокол для 5 взаимозаменяемых STT-провайдеров, офлайн-фоллбек, опциональная гонка по таймауту.
-- **Публичный контракт.** `protocol TranscriptionService: Sendable { func transcribe(audioURL: URL, options: TranscriptionOptions) async throws -> TranscriptionResult }` (`TranscriptionService.swift:64-66`); `TranscriptionOptions { language, prompt, model }`; `TranscriptionResult { text, providerModel, postProcessing, usedOfflineFallback }`; `TranscriptionError` — 11 кейсов (`TranscriptionError.swift:3-14`); `TranscriptionCoordinator: Sendable` struct, `.run(audioURL:options:) async -> Outcome`, `static .fromPreferences(provider:recordingTarget:wantsRawOutput:) -> TranscriptionCoordinator` (`TranscriptionCoordinator.swift:11-225`); `FallbackTranscriptionService: TranscriptionService` (`FallbackTranscriptionService.swift:15-155`); `enum Endpoints` — 8 захардкоженных `https://` URL (`Endpoints.swift:7-29`).
+- **Публичный контракт.** `protocol TranscriptionService: Sendable { func transcribe(audioURL: URL, options: TranscriptionOptions) async throws -> TranscriptionResult }` (`TranscriptionService.swift:64-66`); `TranscriptionOptions { language, prompt, model }`; `TranscriptionResult { text, providerModel, postProcessing, usedOfflineFallback }`; `TranscriptionError` — 11 кейсов (`TranscriptionError.swift:3-14`); `TranscriptionCoordinator: Sendable` struct, `.run(audioURL:options:) async -> Outcome`, `static .fromPreferences(route:recordingTarget:) -> TranscriptionCoordinator` (`TranscriptionCoordinator.swift:11-225`); `FallbackTranscriptionService: TranscriptionService` (`FallbackTranscriptionService.swift:15-155`); `enum Endpoints` — 8 захардкоженных `https://` URL (`Endpoints.swift:7-29`).
 - **Инварианты.** Провайдер выбирается заново на каждый `kickOffTranscription` (SR-STT-002); офлайн-фоллбек срабатывает только на `notConnectedToInternet`/`networkConnectionLost` или явную гонку по таймауту, никогда на 401/403/5xx (ADR-013); local-primary отключает гонку по таймауту (`TranscriptionCoordinator.swift:117-121`).
 - **Потокобезопасность.** `Sendable`-типы; исполняются в `Task.detached(priority: .userInitiated)` вне main; `fromPreferences` — `@MainActor` (снимок `Preferences`/`Keychain` до запуска фоновой задачи).
 - **Зависимости.** `Networking` (`HTTPClient`, `Endpoints`), `Keychain`, `Preferences`, `WordReplacement`, `PostProcessing`, `ContextRouter`.
@@ -403,7 +409,7 @@ stateDiagram-v2
 
 | Ключ (`Preferences.Key`) | Тип | Default | Влияние |
 |---|---|---|---|
-| `onDeviceOnly` | Bool | `false` | Режим «Только на этом Mac» использует локальные STT и редактор. При выключении восстанавливается выбор провайдеров. |
+| `onDeviceOnly` | Bool | Архивный параметр | Все записи обрабатываются на Mac независимо от значения, сохранённого прежней версией. |
 | `provider` | `TranscriptionProvider` (String) | `openai` | STT-провайдер для следующей записи |
 | `modelOpenAI` | String | `gpt-4o-mini-transcribe` | Модель OpenAI STT (и Polza.ai — общий ключ, `Preferences.swift:210`) |
 | `modelOpenRouter` | String | `openai/gpt-4o-audio-preview` | Модель OpenRouter audio-chat |
@@ -467,6 +473,17 @@ stateDiagram-v2
 
 ## 6. Внешние интерфейсы
 
+Действующие обращения выполняются только по команде пользователя.
+
+| Адресат | Метод | Тело запроса | Что уходит | Таймаут | Обработка кодов ответа |
+|---|---|---|---|---|---|
+| GitHub Releases API | `GET https://api.github.com/repos/LexorCrypto/whisper-hot/releases/latest` | без тела, заголовок `Accept: application/vnd.github+json` | Ничего из содержимого диктовки; только сам факт запроса версии | 15с | 403/429 → сообщение о rate-limit; 2xx → сравнение semver; иначе HTTP-код/generic-ошибка |
+| HuggingFace | `GET https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin` | без тела | Ничего пользовательского | не задан явно (delegate-based download) | 2xx + размер ≥ 700 МБ + SHA-1 `01bf15bedffe9f39d65c1b6ff9b687ea91f59e0e` → успех; иначе `.failed` |
+| Homebrew (`brew install whisper-cpp`) | subprocess, не HTTP напрямую | argv `brew install whisper-cpp` | Полное окружение процесса (`ProcessInfo.processInfo.environment`) передаётся subprocess'у как есть — см. SR-SEC-риск F031 | не задан | ненулевой код выхода → `.failed(message)` |
+
+<details>
+<summary>Исторические сетевые интерфейсы диктовки, заменены ADR-020</summary>
+
 | Адресат | Метод | Тело запроса | Что уходит | Таймаут | Обработка кодов ответа |
 |---|---|---|---|---|---|
 | OpenAI STT | `POST https://api.openai.com/v1/audio/transcriptions` | multipart: `file`(audio/wav), `model`, опц. `language`, опц. `prompt`, `response_format=json` | Аудио, модель, язык, технический словарь-подсказка | 60с (per-request) / 180с (session cap) | 2xx → JSON `{text}`; иначе `TranscriptionError.httpError(status,body)`, тело обрезано до 300 симв. в UI |
@@ -478,20 +495,10 @@ stateDiagram-v2
 | Polza.ai PP | `POST https://polza.ai/api/v1/chat/completions` | тот же класс | то же | 60с / 180с | то же |
 | OpenRouter PP | `POST https://openrouter.ai/api/v1/chat/completions` | тот же класс + заголовки `HTTP-Referer: https://github.com/LexorCrypto/whisper-hot` (другое значение, чем у OpenRouter STT), `X-Title: WhisperHot` | то же + провайдер-атрибуция | 60с / 180с | то же |
 | Custom HTTPS PP | `POST <customEndpointURL>` | тот же класс, требуется схема `https` | Текст, API-ключ выбранного endpoint'а | 60с / 180с | то же |
-| GitHub Releases API | `GET https://api.github.com/repos/LexorCrypto/whisper-hot/releases/latest` | без тела, заголовок `Accept: application/vnd.github+json` | Ничего из содержимого диктовки; только сам факт запроса версии | 15с | 403/429 → сообщение о rate-limit; 2xx → сравнение semver; иначе HTTP-код/generic-ошибка |
-| HuggingFace | `GET https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin` | без тела | Ничего пользовательского | не задан явно (delegate-based download) | 2xx + размер ≥ 700 МБ + SHA-1 `01bf15bedffe9f39d65c1b6ff9b687ea91f59e0e` → успех; иначе `.failed` |
-| Homebrew (`brew install whisper-cpp`) | subprocess, не HTTP напрямую | argv `brew install whisper-cpp` | Полное окружение процесса (`ProcessInfo.processInfo.environment`) передаётся subprocess'у как есть — см. SR-SEC-риск F031 | не задан | ненулевой код выхода → `.failed(message)` |
 
-**Полностью офлайн конфигурации:**
+</details>
 
-| Конфигурация | Сетевые запросы конвейера диктовки |
-|---|---|
-| Режим «Только на этом Mac» или локальный повтор из меню | Только локальный Whisper. В режиме обработка текста использует локальный llama.cpp при включённом редакторе. Повтор отдаёт текст со словарными заменами в буфер обмена. |
-| Provider = Local whisper.cpp, PP выключен или PP = Local LLM | Ноль запросов — весь конвейер выполняется subprocess'ами (`LocalWhisperProvider.swift:3-8`, `LocalLLMProcessor.swift:3-8`) |
-| Provider = любой облачный, PP выключен | STT-запрос уходит; PP-запросов нет |
-| Provider = Local whisper.cpp, PP = облачный | Только PP-запрос содержит текст; аудио никуда не уходит |
-
-Ручная проверка обновлений и установка/загрузка локальной модели остаются отдельными сетевыми действиями независимо от выбранной конфигурации провайдеров — они не содержат содержимого диктовки и не считаются нарушением «полностью офлайн» режима.
+При обычной диктовке и повторе используются только установленные на Mac модели. Установка и проверка версии запускаются пользователем отдельно.
 
 ---
 
@@ -539,10 +546,12 @@ stateDiagram-v2
 
 ### 7.3 `SR-STT-*` — Транскрипция, провайдеры, технический словарь (16)
 
+> Требования к облачным сервисам в этой таблице архивные. Для текущей поставки действует ADR-020.
+
 | ID | Требование | Заземление | PRD |
 |---|---|---|---|
-| SR-STT-001 | Приложение **ОБЯЗАНО** поддерживать ровно пять STT-провайдеров: OpenAI, OpenRouter, Groq, Polza.ai, Local whisper.cpp (`Preferences.provider`). | `Preferences.swift:524-575` | §3.3 |
-| SR-STT-002 | Смена провайдера в Settings **ОБЯЗАНА** применяться к следующей же записи без перезапуска — `TranscriptionCoordinator.fromPreferences` **ОБЯЗАН** читать `Preferences.provider` заново при каждом `kickOffTranscription`. | `TranscriptionCoordinator.swift:110-121,185-216`; `MenuBarController.swift:909-913` | §3.3, AC-3.2 |
+| SR-STT-001 | Для новой записи и повтора приложение **ОБЯЗАНО** использовать локальный whisper.cpp. | ADR-020 | §3.3 |
+| SR-STT-002 | При обновлении со старой версии сохранённые значения провайдера и таймаута **НЕ ДОЛЖНЫ** активировать сетевое распознавание. | ADR-020 | §3.3, AC-3.2 |
 | SR-STT-003 | OpenAI и Groq **ОБЯЗАНЫ** использовать `OpenAICompatibleSTTProvider` против `/v1/audio/transcriptions` (multipart: `file`, `model`, опц. `language`, опц. `prompt`, `response_format=json`); Polza.ai **ОБЯЗАН** использовать тот же класс против `polza.ai/api/v1/audio/transcriptions`. | `Endpoints.swift:8-10,20-22,25-27`; `OpenAICompatibleSTTProvider.swift:39-121` | §3.3, AC-3.1 |
 | SR-STT-004 | OpenRouter **ОБЯЗАН** использовать `POST /api/v1/chat/completions` с `input_audio` (base64 WAV), `temperature=0` и ограничивающим системным промптом «вернуть только транскрипт», а **НЕ** выделенный `/audio/transcriptions`. | `OpenRouterAudioProvider.swift:3-33`; `Endpoints.swift:13-18` | §3.3 |
 | SR-STT-005 | При пустом WAV или записи из одних нулевых отсчётов приложение **ОБЯЗАНО** показать «Речь не обнаружена» и завершить обработку до вызова STT и вставки текста. Любой ненулевой отсчёт проходит эту проверку. Пустой после trim ответ вызванного провайдера даёт `TranscriptionError.emptyTranscript`. | `RecordingSilenceDetector.swift`, `TranscriptionCoordinator.run`, `LocalWhisperProvider.swift`, `OpenAICompatibleSTTProvider.swift` | §3.3 |
@@ -560,11 +569,13 @@ stateDiagram-v2
 
 ### 7.4 `SR-LLM-*` — Пост-обработка и пресеты (12)
 
+> Требования к облачным сервисам в этой таблице архивные. Для текущей поставки действует ADR-020.
+
 | ID | Требование | Заземление | PRD |
 |---|---|---|---|
 | SR-LLM-001 | LLM-постобработка **ОБЯЗАНА** быть выключена по умолчанию (`postProcessingEnabled=false`) и **НЕ ДОЛЖНА** создаваться, если запрошен raw-output. | `Preferences.swift:57`; `TranscriptionCoordinator.swift:129,135-137` | §3.5, AC-5.2 |
 | SR-LLM-002 | Приложение **ОБЯЗАНО** поддерживать ровно шесть пресетов постобработки: cleanup (дефолт), email, slack, technical, translate_en, custom — каждый со своим системным промптом и требованием «вернуть только преобразованный текст без комментариев». | `PostProcessingPreset.swift:6-51` | §3.5 |
-| SR-LLM-003 | Приложение **ОБЯЗАНО** поддерживать шесть провайдеров постобработки: OpenRouter (дефолт), OpenAI, Groq, Polza.ai, произвольный HTTPS-endpoint, Local LLM (`llama-cli`). | `Preferences.swift:460-466` | §3.5 |
+| SR-LLM-003 | Включённая постобработка **ОБЯЗАНА** использовать локальный llama.cpp. При ошибке редактора пользователь получает текст после словарных замен. | ADR-020 | §3.5 |
 | SR-LLM-004 | Пользовательский HTTPS-endpoint для постобработки **ОБЯЗАН** приниматься только со схемой `https`; **НЕ ДОЛЖЕН** приниматься `http`, включая `http://localhost`. | `Preferences.swift:501-506`; `decisions.md:186-198` (ADR-011) | §3.5, AC-5.3 |
 | SR-LLM-005 | Постобработка **ОБЯЗАНА** получать на вход текст после применения замен слов (SR-STT-012), а **НЕ** сырой текст STT. | `TranscriptionCoordinator.swift:40-77` | §3.5 |
 | SR-LLM-006 | Сбой постобработки (сетевой, HTTP, отсутствующий ключ, некорректная схема ответа, пустой ответ) **НЕ ДОЛЖЕН** приводить к потере распознанного текста — координатор **ОБЯЗАН** вернуть текст после замен слов с `postProcessing=.failed(reason:)`, а не завершить весь конвейер ошибкой. | `TranscriptionCoordinator.swift:72-96` | §3.5, AC-5.4 |
@@ -630,8 +641,8 @@ stateDiagram-v2
 | SR-SEC-009 | При политике `.untilQuit` приложение **ОБЯЗАНО** удалить все аудиофайлы (включая активный) как на `applicationWillTerminate`, так и (компенсирующе, для force-quit/краха) при следующем `applicationDidFinishLaunching`. | `AppDelegate.swift:8-20,41-49` | §3.15, AC-15.5 |
 | SR-SEC-010 | App Sandbox (`com.apple.security.app-sandbox`) **НЕ ДОЛЖЕН** быть включён; единственный задекларированный entitlement **ОБЯЗАН** оставаться `com.apple.security.device.audio-input`. | `Resources/WhisperHot.entitlements:1-8`; `decisions.md:169-182` | §3.15 |
 | SR-SEC-011 | Приложение **НЕ ДОЛЖНО** подключать сторонний SDK аналитики/телеметрии; `Package.swift` **ОБЯЗАН** оставаться без внешних зависимостей. | `Package.swift:1-23`; `docs/archive/whisper-original-plan.md:402-405` | §1.3, §5 |
-| SR-SEC-012 | Единственный конвейерный сетевой трафик диктовки **ОБЯЗАН** уходить только по HTTPS выбранному пользователем провайдеру; обновление приложения, установка локальной модели с HuggingFace и запуск Homebrew (`brew install whisper-cpp`, с полным унаследованным окружением процесса) — единственные прочие исходящие действия, и они **НЕ ДОЛЖНЫ** содержать содержимое диктовки. | `UpdateChecker.swift:43`; `WhisperInstaller.swift:26,144-145` | §3.15 |
-| SR-SEC-013 | При Local whisper.cpp основным провайдером и (опционально) Local LLM для постобработки конвейер диктовки **НЕ ДОЛЖЕН** выполнять ни одного сетевого запроса. | `LocalWhisperProvider.swift:3-8`; `LocalLLMProcessor.swift:3-8` | §3.15, AC-15.3 |
+| SR-SEC-012 | Установка движка, загрузка модели и проверка версии **ОБЯЗАНЫ** начинаться по явной команде и выполняться без данных диктовки. | ADR-020 | §3.15 |
+| SR-SEC-013 | Все пути диктовки, локального повтора и постобработки **ОБЯЗАНЫ** работать без сетевых запросов. Результат помещается в буфер текущего Mac. | ADR-020 | §3.15, AC-15.3 |
 | SR-SEC-014 | Устаревший Keychain-элемент с ACL от версии 0.7.1 **НЕ ДОЛЖЕН** чиниться автоматически (репарация признана рискованной и отменена ADR-018); при столкновении с ним пользователь **МОЖЕТ** увидеть системный prompt при реальном использовании ключа — принятый компромисс. | `decisions.md:402-443` (ADR-018) | §3.11 |
 
 ### 7.9 `SR-UI-*` — Интерфейс, индикатор, локализация (12)
@@ -839,7 +850,7 @@ WhisperHot обрабатывает потенциально чувствите�
 
 ### 10.3 Что уходит в сеть и при какой конфигурации
 
-См. раздел 6 (внешние интерфейсы) для полной таблицы. Сводно: аудио уходит только выбранному STT-провайдеру по HTTPS; текст (после замен слов) — только выбранному PP-провайдеру по HTTPS, если постобработка включена; версия приложения — в ручном запросе проверки обновлений к GitHub API; ничего из этого не является аналитикой использования (SR-SEC-011, SR-SEC-012).
+Сеть нужна для явно запрошенной установки движка, скачивания модели или проверки версии. Диктовка, правка и локальный повтор не передают звук, текст или подсказки внешним сервисам.
 
 ### 10.4 Entitlements и требования TCC
 

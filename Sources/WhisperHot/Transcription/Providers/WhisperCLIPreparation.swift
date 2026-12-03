@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 
 struct WhisperCLICommand: Equatable, Sendable {
@@ -21,6 +20,11 @@ struct WhisperCLICommand: Equatable, Sendable {
         return arguments
     }
 
+    func launch(audioFile: URL?) throws -> OfflineCommand {
+        try OfflineCommand(executable: binaryPath, arguments: arguments(input: audioFile?.path ?? "-"),
+                           acceptsInput: audioFile == nil)
+    }
+
     var isHomebrewCLI: Bool {
         let binary = URL(fileURLWithPath: binaryPath).resolvingSymlinksInPath().standardizedFileURL
         return ["/opt/homebrew", "/usr/local"].contains { prefix in
@@ -38,7 +42,7 @@ final class WhisperCLIPreparation: @unchecked Sendable {
     private let queue = DispatchQueue(label: "WhisperHot.whisper.preparation", qos: .userInitiated)
     private let idleLimit: TimeInterval
     private let supportsStdin: @Sendable (WhisperCLICommand) -> Bool
-    private var pending: (id: UUID, command: WhisperCLICommand, process: WhisperCLIProcess)?
+    private var pending: (id: UUID, command: WhisperCLICommand, process: OfflineCommand)?
 
     init(idleLimit: TimeInterval = 120,
          supportsStdin: @escaping @Sendable (WhisperCLICommand) -> Bool = { $0.isHomebrewCLI }) {
@@ -53,7 +57,7 @@ final class WhisperCLIPreparation: @unchecked Sendable {
             guard self.supportsStdin(command),
                   FileManager.default.isExecutableFile(atPath: command.binaryPath),
                   FileManager.default.isReadableFile(atPath: command.modelPath),
-                  let child = try? WhisperCLIProcess(command: command, audioFile: nil) else { return }
+                  let child = try? command.launch(audioFile: nil) else { return }
             self.pending = (id, command, child)
             self.queue.asyncAfter(deadline: .now() + self.idleLimit) { [weak self, weak child] in
                 guard let self, let child, self.pending?.process === child else { return }
@@ -63,13 +67,13 @@ final class WhisperCLIPreparation: @unchecked Sendable {
         return id
     }
 
-    func take(_ command: WhisperCLICommand) async -> WhisperCLIProcess? {
+    func take(_ command: WhisperCLICommand) async -> OfflineCommand? {
         await withCheckedContinuation { continuation in
             queue.async {
                 guard let pending = self.pending else { return continuation.resume(returning: nil) }
                 self.pending = nil
                 guard pending.command == command, pending.process.isRunning else {
-                    pending.process.discardBeforeInput()
+                    pending.process.cancel()
                     return continuation.resume(returning: nil)
                 }
                 continuation.resume(returning: pending.process)
@@ -83,110 +87,10 @@ final class WhisperCLIPreparation: @unchecked Sendable {
         }
     }
 
-    deinit { pending?.process.discardBeforeInput() }
+    deinit { pending?.process.cancel() }
 
     private func discard() {
-        pending?.process.discardBeforeInput()
+        pending?.process.cancel()
         pending = nil
-    }
-}
-
-/// Pipes are drained on independent queues even while a prepared child
-/// waits for its WAV. File I/O and waits stay off the Swift executor.
-final class WhisperCLIProcess: @unchecked Sendable {
-    private let process = Process()
-    private let stdin: FileHandle?
-    private let stdout = DataBuffer()
-    private let stderr = DataBuffer()
-    private let drains = DispatchGroup()
-    private let exit = DispatchGroup()
-
-    var isRunning: Bool { process.isRunning }
-
-    init(command: WhisperCLICommand, audioFile: URL?) throws {
-        let input = audioFile == nil ? Pipe() : nil
-        stdin = input?.fileHandleForWriting
-        if let stdin {
-            // A CLI that exits early must yield EPIPE without killing the app.
-            guard fcntl(stdin.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
-                throw POSIXError(.init(rawValue: errno) ?? .EIO)
-            }
-        }
-        let output = Pipe()
-        let errors = Pipe()
-        process.executableURL = URL(fileURLWithPath: command.binaryPath)
-        process.arguments = command.arguments(input: audioFile?.path ?? "-")
-        if let input { process.standardInput = input } else { process.standardInput = FileHandle.nullDevice }
-        process.standardOutput = output
-        process.standardError = errors
-        let exit = self.exit
-        exit.enter()
-        process.terminationHandler = { _ in exit.leave() }
-        do { try process.run() }
-        catch {
-            exit.leave()
-            throw TranscriptionError.localProcessFailed(exitCode: -1, stderr: error.localizedDescription)
-        }
-        drain(output, into: stdout)
-        drain(errors, into: stderr)
-    }
-
-    private func drain(_ pipe: Pipe, into buffer: DataBuffer) {
-        DispatchQueue.global(qos: .utility).async(group: drains) {
-            buffer.append(pipe.fileHandleForReading.readDataToEndOfFile())
-        }
-    }
-
-    func discardBeforeInput() {
-        cancel()
-        try? stdin?.close()
-    }
-
-    func cancel() {
-        // Both stock and custom CLIs are disposable. SIGKILL also interrupts
-        // a blocked stdin write if a custom CLI ignores termination.
-        guard process.isRunning else { return }
-        let pid = process.processIdentifier
-        // Foundation launches a subprocess in its own process group on
-        // macOS. A custom CLI may have children sharing its stdin/stderr.
-        let target = getpgid(pid) == pid ? -pid : pid
-        _ = kill(target, SIGKILL)
-    }
-
-    func transcript(feeding audioURL: URL?) async throws -> String {
-        try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            let text: String = try await withCheckedThrowingContinuation { continuation in
-                DispatchQueue.global(qos: .userInitiated).async {
-                    do {
-                        if let audioURL, let stdin = self.stdin {
-                            defer { try? stdin.close() }
-                            let file = try FileHandle(forReadingFrom: audioURL)
-                            defer { try? file.close() }
-                            while let data = try file.read(upToCount: 128 * 1024), !data.isEmpty {
-                                try stdin.write(contentsOf: data)
-                            }
-                        }
-                        self.exit.wait()
-                        self.drains.wait()
-                        guard self.process.terminationStatus == 0 else {
-                            let message = String(decoding: self.stderr.snapshot(), as: UTF8.self)
-                            throw TranscriptionError.localProcessFailed(exitCode: self.process.terminationStatus, stderr: message)
-                        }
-                        let text = String(decoding: self.stdout.snapshot(), as: UTF8.self)
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !text.isEmpty else { throw TranscriptionError.emptyTranscript }
-                        continuation.resume(returning: text)
-                    } catch {
-                        self.cancel()
-                        continuation.resume(throwing: error)
-                    }
-                }
-            }
-            try Task.checkCancellation()
-            return text
-        } onCancel: {
-            self.cancel()
-        }
     }
 }
