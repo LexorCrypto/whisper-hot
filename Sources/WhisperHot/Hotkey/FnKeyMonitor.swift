@@ -19,6 +19,11 @@ final class FnKeyMonitor {
     var onFnKeyPressed: (() -> Void)?
 
     private var eventTap: CFMachPort?
+    var isActive: Bool {
+        guard let tap = eventTap else { return false }
+        return CGEvent.tapIsEnabled(tap: tap)
+    }
+
     private var runLoopSource: CFRunLoopSource?
     /// Tracks last known Fn-pressed state so we only fire on the release→press
     /// transition (mirrors Carbon `RegisterEventHotKey`'s press semantics).

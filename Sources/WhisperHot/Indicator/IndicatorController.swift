@@ -99,6 +99,7 @@ final class IndicatorController {
         // content it would clip. Let AppKit draw the shadow instead.
         p.hasShadow = true
         p.isMovableByWindowBackground = false
+        p.ignoresMouseEvents = true
         // Appear on every Space, ride along through full screen and Stage Manager.
         p.collectionBehavior = [
             .canJoinAllSpaces,

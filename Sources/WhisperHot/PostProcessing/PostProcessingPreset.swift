@@ -56,22 +56,16 @@ enum PostProcessingPreset: String, CaseIterable, Identifiable, Sendable {
 struct PostProcessingOptions: Sendable, Equatable {
     var preset: PostProcessingPreset
     var customPrompt: String
-    var model: String
 }
 
 enum PostProcessingError: LocalizedError {
-    case missingAPIKey
     case missingLocalBinary(path: String)
     case missingLocalModel(path: String)
-    case networkFailure(underlying: Error)
-    case httpError(status: Int, body: String)
-    case invalidResponse
+    case localProcessFailed(underlying: Error)
     case emptyResponse
 
     var errorDescription: String? {
         switch self {
-        case .missingAPIKey:
-            return "API key is not set for the post-processing provider. Open Settings and save a key."
         case .missingLocalBinary(let path):
             if path.isEmpty {
                 return "Local LLM binary path is not set. Open Settings → Post-processing → Local LLM and point it at your llama-cli."
@@ -82,13 +76,8 @@ enum PostProcessingError: LocalizedError {
                 return "Local LLM model path is not set. Open Settings → Post-processing → Local LLM and point it at your GGUF model."
             }
             return "Local LLM model file not found at \(path)."
-        case .networkFailure(let err):
-            return "Post-processing network error: \(err.localizedDescription)"
-        case .httpError(let status, let body):
-            let truncated = body.count > 300 ? String(body.prefix(300)) + "…" : body
-            return "Post-processing HTTP \(status): \(truncated)"
-        case .invalidResponse:
-            return "Unexpected response shape from post-processing API."
+        case .localProcessFailed(let error):
+            return error.localizedDescription
         case .emptyResponse:
             return "Post-processing returned an empty response."
         }

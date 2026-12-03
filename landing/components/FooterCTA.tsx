@@ -17,7 +17,7 @@ export default function FooterCTA() {
           </h2>
           <p className="mt-4 text-lg text-fg-dim">
             Один хоткей — и голос становится текстом в любом окне macOS.
-            Установка за минуту, без подписки и без аккаунта.
+            Диктовка и правка текста работают локально.
           </p>
 
           <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
@@ -56,11 +56,6 @@ export default function FooterCTA() {
 
           <p className="mt-4 text-xs text-fg-mute">
             macOS 13+ · Apple Silicon · подпись Developer ID · нотаризовано Apple
-          </p>
-          <p className="mt-2 text-sm text-fg-dim">
-            Совет напоследок: начни с{" "}
-            <span className="font-semibold text-free">Groq</span> — платформа
-            бесплатная и отлично работает.
           </p>
         </Reveal>
 

@@ -4,7 +4,6 @@ import { create } from "zustand";
 import { BUILD_VERSION } from "@/lib/version";
 
 export type Theme = "dark" | "light";
-export type ProviderId = "openai" | "openrouter" | "groq" | "polza" | "local";
 
 const THEME_KEY = "wh-theme";
 
@@ -30,10 +29,6 @@ export interface AppState {
   isRecording: boolean;
   setRecording: (value: boolean) => void;
   toggleRecording: () => void;
-
-  /** Selected transcription provider in the Providers explorer. */
-  selectedProvider: ProviderId;
-  setProvider: (provider: ProviderId) => void;
 
   /** Section id currently in view, used for nav scroll-spy. */
   activeSection: string;
@@ -64,9 +59,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   isRecording: false,
   setRecording: (value) => set({ isRecording: value }),
   toggleRecording: () => set((s) => ({ isRecording: !s.isRecording })),
-
-  selectedProvider: "groq",
-  setProvider: (provider) => set({ selectedProvider: provider }),
 
   activeSection: "hero",
   setActiveSection: (id) => set({ activeSection: id }),

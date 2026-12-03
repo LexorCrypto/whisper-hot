@@ -9,12 +9,12 @@ import SwiftUI
 ///  │  ●  ▁▂▄▆█▇▅▃▂▁▂▃▅▇█▆  00:05  → Hermes         │
 ///  └──────────────────────────────────────────────┘
 struct MediumIndicatorView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var viewModel: IndicatorViewModel
 
     private let barCount = 20
     private let panelHeight: CGFloat = 46
     private let waveWidth: CGFloat = 104
-    private let waveHeight: CGFloat = 26
 
     private let accent = Color(red: 0.039, green: 0.518, blue: 1.0)
     private let violet = Color(red: 0.749, green: 0.353, blue: 0.949)
@@ -23,21 +23,20 @@ struct MediumIndicatorView: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 10, height: 10)
-                .opacity(dotOpacity)
-
-            Canvas { context, size in
-                if viewModel.mode == .transcribing {
-                    drawTranscribing(context: context, size: size)
-                } else {
-                    drawRecording(context: context, size: size)
+            Image(systemName: viewModel.mode == .transcribing ? "hourglass" : "mic.fill")
+                .foregroundStyle(viewModel.mode == .transcribing ? Color.orange : Color.red)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(viewModel.statusLabel)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.white)
+                if viewModel.mode == .recording {
+                    Canvas { context, size in drawRecording(context: context, size: size) }
+                        .frame(height: 10)
                 }
             }
-            .frame(width: waveWidth, height: waveHeight)
+            .frame(width: waveWidth, alignment: .leading)
 
-            Text(formattedElapsed)
+            Text(viewModel.elapsedLabel)
                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                 .foregroundColor(.white.opacity(0.85))
 
@@ -60,27 +59,10 @@ struct MediumIndicatorView: View {
         .background(glassShape.fill(Color.black.opacity(0.55)))
         .background(.ultraThinMaterial, in: glassShape)
         .overlay(glassShape.strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(viewModel.statusLabel)
+        .accessibilityValue([viewModel.elapsedLabel, viewModel.destination].compactMap { $0 }.joined(separator: ", "))
     }
-
-    // MARK: - Dot
-
-    private var dotColor: Color {
-        viewModel.mode == .transcribing ? .orange : .red
-    }
-
-    private var dotOpacity: Double {
-        if viewModel.mode == .transcribing {
-            // Slower, calmer pulse for the waiting state.
-            let cycle = viewModel.elapsed.truncatingRemainder(dividingBy: 1.5)
-            return 0.4 + 0.6 * (0.5 + 0.5 * cos(cycle / 1.5 * .pi * 2))
-        }
-        let cycle = viewModel.elapsed.truncatingRemainder(dividingBy: 1.0)
-        let base = 0.55 + 0.45 * cos(cycle * .pi * 2)
-        let rmsBoost = Double(min(viewModel.rms * 4, 1))
-        return min(base + rmsBoost * 0.25, 1.0)
-    }
-
-    // MARK: - Recording waveform
 
     private func drawRecording(context: GraphicsContext, size: CGSize) {
         let barSpacing: CGFloat = 2.5
@@ -94,7 +76,7 @@ struct MediumIndicatorView: View {
         let offset = 0.4
 
         for i in 0..<barCount {
-            let phase = viewModel.elapsed * speed + Double(i) * offset
+            let phase = (reduceMotion ? 0 : viewModel.elapsed * speed) + Double(i) * offset
             let wave = sin(phase) * 0.5 + 0.5
             let h = max(level * CGFloat(wave), 0.08) * maxBarHeight
             let x = CGFloat(i) * (barWidth + barSpacing)
@@ -110,44 +92,5 @@ struct MediumIndicatorView: View {
                 )
             )
         }
-    }
-
-    // MARK: - Transcribing waiting animation
-
-    private func drawTranscribing(context: GraphicsContext, size: CGSize) {
-        let barSpacing: CGFloat = 2.5
-        let totalSpacing = barSpacing * CGFloat(barCount - 1)
-        let barWidth = max((size.width - totalSpacing) / CGFloat(barCount), 1.5)
-        let maxBarHeight = size.height
-        let midY = size.height / 2
-
-        let speed = 2.4
-        let phase = viewModel.elapsed * speed
-        let breathe = 0.3 + 0.7 * (sin(viewModel.elapsed * 0.8) * 0.5 + 0.5)
-
-        for i in 0..<barCount {
-            let t = Double(i) / Double(barCount)
-            let wave = sin(phase + t * .pi * 3) * 0.5 + 0.5
-            let h = max(CGFloat(wave * breathe), 0.08) * maxBarHeight
-            let x = CGFloat(i) * (barWidth + barSpacing)
-            let y = midY - h / 2
-            let rect = CGRect(x: x, y: y, width: barWidth, height: h)
-
-            context.fill(
-                Path(roundedRect: rect, cornerRadius: barWidth / 2),
-                with: .linearGradient(
-                    Gradient(colors: [accent, violet]),
-                    startPoint: CGPoint(x: rect.midX, y: 0),
-                    endPoint: CGPoint(x: rect.midX, y: size.height)
-                )
-            )
-        }
-    }
-
-    // MARK: - Helpers
-
-    private var formattedElapsed: String {
-        let total = Int(viewModel.elapsed)
-        return String(format: "%02d:%02d", total / 60, total % 60)
     }
 }

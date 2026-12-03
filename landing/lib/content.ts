@@ -1,4 +1,3 @@
-import type { ProviderId } from "@/store/useAppStore";
 import { BUILD_VERSION } from "@/lib/version";
 
 export const REPO_URL = "https://github.com/LexorCrypto/whisper-hot";
@@ -14,7 +13,7 @@ export const NAV_LINKS: NavLink[] = [
   { id: "how", label: "Как это работает" },
   { id: "features", label: "Возможности" },
   { id: "platforms", label: "Платформы" },
-  { id: "providers", label: "Провайдеры" },
+  { id: "providers", label: "Локальные модели" },
   { id: "advantages", label: "Преимущества" },
 ];
 
@@ -72,7 +71,7 @@ export const FEATURES: Feature[] = [
   {
     icon: "llm",
     title: "LLM-обработка",
-    text: "Опциональная чистка филлеров, пунктуация и стили: email, Slack, техдок, перевод на английский. 4 LLM-провайдера.",
+    text: "Локальная модель может убрать слова-паразиты, расставить знаки препинания и подготовить письмо.",
   },
   {
     icon: "routing",
@@ -81,13 +80,13 @@ export const FEATURES: Feature[] = [
   },
   {
     icon: "offline",
-    title: "Офлайн-режим",
-    text: "whisper.cpp ставится одной кнопкой и работает локально — без сети и без ключей. Авто-переключение при медленном соединении.",
+    title: "Диктовка без интернета",
+    text: "После установки whisper.cpp и модели для диктовки достаточно микрофона и твоего Mac.",
   },
   {
     icon: "privacy",
     title: "Приватность по умолчанию",
-    text: "Ключи живут в Keychain, история шифруется AES-GCM и по умолчанию выключена, аудио удаляется сразу после транскрибации.",
+    text: "История выключена по умолчанию. Если включить её, записи сохраняются на Mac с шифрованием AES-GCM.",
   },
   {
     icon: "waveform",
@@ -133,87 +132,19 @@ export const PLATFORMS: Platform[] = [
   },
 ];
 
-/* ---------- Providers ---------- */
-export interface Provider {
-  id: ProviderId;
-  name: string;
-  model: string;
-  api: string;
-  offline: boolean;
-  free: boolean;
-  recommended: boolean;
-  /** Illustrative relative transcription speed, 0..100. */
-  speed: number;
-  note: string;
-}
-export const PROVIDERS: Provider[] = [
+/* ---------- Local models ---------- */
+export const LOCAL_MODELS = [
   {
-    id: "groq",
-    name: "Groq",
-    model: "whisper-large-v3-turbo",
-    api: "/openai/v1/audio/transcriptions",
-    offline: false,
-    free: true,
-    recommended: true,
-    speed: 100,
-    note: "Бесплатный тариф, ~10\u00D7 быстрее и заметно дешевле. Наш выбор по умолчанию.",
+    name: "whisper.cpp",
+    title: "Из голоса в текст",
+    text: "Скачай движок и модель один раз или укажи файлы, которые уже есть на Mac. После остановки записи Whisper расшифрует звук на устройстве.",
   },
   {
-    id: "local",
-    name: "Local whisper.cpp",
-    model: "любой GGML-файл",
-    api: "Локальный subprocess",
-    offline: true,
-    free: true,
-    recommended: false,
-    speed: 62,
-    note: "Полностью офлайн, ключ не нужен. Скорость зависит от модели и твоего Mac.",
-  },
-  {
-    id: "openrouter",
-    name: "OpenRouter",
-    model: "openai/gpt-4o-audio-preview",
-    api: "/v1/chat/completions (input_audio)",
-    offline: false,
-    free: false,
-    recommended: false,
-    speed: 48,
-    note: "Один ключ — множество audio-моделей в чат-формате.",
-  },
-  {
-    id: "polza",
-    name: "Polza.ai",
-    model: "gpt-4o-mini-transcribe",
-    api: "/v1/audio/transcriptions",
-    offline: false,
-    free: false,
-    recommended: false,
-    speed: 44,
-    note: "OpenAI-совместимый российский агрегатор. Оплата российскими картами.",
-  },
-  {
-    id: "openai",
-    name: "OpenAI",
-    model: "gpt-4o-mini-transcribe",
-    api: "/v1/audio/transcriptions",
-    offline: false,
-    free: false,
-    recommended: false,
-    speed: 42,
-    note: "Максимальная точность и самый дорогой вариант.",
+    name: "llama.cpp",
+    title: "Правка текста по желанию",
+    text: "Подключи локальную модель GGUF, чтобы убрать повторы, оформить письмо или переписать фразу. Сочетание ⌥⌘⇧5 пропускает эту правку.",
   },
 ];
-
-export const GROQ_PITCH = {
-  title: "Рекомендуем Groq",
-  tagline: "Бесплатно и отлично работает",
-  body: "Из всех провайдеров начни с Groq: у него есть бесплатный тариф, whisper-large-v3-turbo примерно в 10 раз быстрее и заметно дешевле остальных облачных вариантов. Вставляешь ключ, выбираешь Groq в настройках — и WhisperHot готов к работе.",
-  points: [
-    "Бесплатный тариф — можно начать без затрат",
-    "whisper-large-v3-turbo — молниеносная транскрибация",
-    "Заметно дешевле OpenAI при отличном качестве",
-  ],
-};
 
 /* ---------- Advantages ---------- */
 export interface Advantage {
@@ -223,23 +154,23 @@ export interface Advantage {
 }
 export const ADVANTAGES: Advantage[] = [
   {
-    metric: "~10\u00D7",
-    label: "Скорость",
-    text: "Groq turbo быстрее облачных аналогов, а при медленной сети WhisperHot сам догоняет локальной транскрипцией.",
+    metric: "⌥⌘5",
+    label: "Один хоткей",
+    text: "Одно сочетание начинает и заканчивает диктовку в активном приложении.",
   },
   {
-    metric: "0",
-    label: "Отвлечения",
-    text: "Окно прячется, фокус возвращается в предыдущее приложение, текст приходит сам. Ты не переключаешь контекст.",
+    metric: "WAV",
+    label: "Локальная запись",
+    text: "В настройках приватности можно выбрать срок хранения записи и удалить сохранённое аудио.",
   },
   {
-    metric: "100%",
-    label: "Приватность",
-    text: "Локальный офлайн-режим, шифрование истории AES-GCM и ключи только в Keychain — твоё остаётся твоим.",
+    metric: "AES-GCM",
+    label: "Шифрование истории",
+    text: "Транскрипты из включённой истории шифруются ключом, который хранится в Keychain этого Mac.",
   },
   {
-    metric: "5 + 4",
-    label: "Гибкость",
-    text: "Пять STT-провайдеров и четыре LLM для пост-обработки, пресеты, словарь и кастомный хоткей.",
+    metric: "RU / EN",
+    label: "Язык интерфейса",
+    text: "Язык меню и настроек можно выбрать независимо от языка диктовки.",
   },
 ];

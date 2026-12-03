@@ -5,7 +5,13 @@
 **Статус:** Draft
 **Источник требований:** [`PRD.md`](PRD.md) — «что и зачем» (15 модулей раздела 3, 67 критериев приёмки раздела 6, нефункциональные требования раздела 4)
 **Источник структуры кода:** [`ARCHITECTURE.md`](ARCHITECTURE.md) — карта модулей, data flow, threading model; этот документ **не дублирует** её, а добавляет нормативные контракты поверх описанной там структуры
-**Текущая версия продукта:** 0.10.1 (`VERSION:1`, `Resources/Info.plist:22`, `CHANGELOG.md:5`, `landing/lib/version.ts:1` — все четыре источника версии синхронизированы на момент написания)
+**Версия сборки** указана в [VERSION](VERSION).
+
+## Действующий контракт диктовки от 3 декабря 2026 года
+
+Звук, словарные подсказки, инструкции для правки и текст диктовки обрабатываются только на Mac. Обычная диктовка и повтор используют локальный whisper.cpp. При включённой постобработке текст получает локальный llama.cpp. Буфер обмена для результата ограничен текущим Mac. Сеть используется по явной команде для установки движка, скачивания модели или проверки версии. Эти операции не получают содержимое диктовки.
+
+Упоминания выбора сетевого STT/LLM, передачи на внешний endpoint, ключей сервисов и автоматического перехода из облака в офлайн ниже описывают прежние версии. Режимы, требования и критерии приёмки с таким поведением заменены решением ADR-020. [Журнал решений](decisions.md#adr-020--голос-и-текст-диктовки-остаются-на-mac).
 
 ## Как читать этот документ
 
@@ -147,7 +153,7 @@ graph TD
 ### 3.2 Audio
 
 - **Ответственность.** Захват микрофона, конвертация в целевой WAV-формат, устойчивая к сменам устройства запись, sleep/wake-восстановление движка.
-- **Публичный контракт.** `AudioRecorder.startRecording() throws -> URL`, `.stopRecording() throws -> URL`, `.resetAfterWake()`, `.currentRMS: Float` (thread-safe), `.isRecording: Bool` (main-only), `.onAutoStop: (() -> Void)?`, `.onRecordingError: ((String) -> Void)?` (`AudioRecorder.swift:6-122,213-260,346-363`). `AudioError` — 7 кейсов (`AudioError.swift:3-10`).
+- **Публичный контракт.** `AudioRecorder.startRecording() throws -> URL`, `.stopRecording(completion:)` (completion на `MainActor` получает `Result<URL, Error>`), `.resetAfterWake()`, `.currentRMS: Float` (thread-safe), `.isRecording: Bool` (main-only), `.onAutoStop: (() -> Void)?`, `.onRecordingError: ((String) -> Void)?` (`AudioRecorder.swift`, `RecordingOutput.swift`). Ошибки определены в `AudioError.swift` (§8.1).
 - **Инварианты.** Ровно одна `ActiveSession` активна одновременно (`sessionLock: OSAllocatedUnfairLock<ActiveSession?>`); successor-сессия после миграции устройства делит `audioFile`/`outputURL`/`writerQueue`/`tapGroup` с предшественником (ADR-019); поздний tap-callback никогда не пишет в чужую сессию (session-id gate, `AudioRecorder.swift:264-277`).
 - **Потокобезопасность.** Lifecycle-методы (`startRecording`/`stopRecording`/`resetAfterWake`) — главный поток (`dispatchPrecondition(.onQueue(.main))`); tap-callback (`processTapBuffer`) — real-time аудио-поток движка; запись на диск — per-session serial `writerQueue` (`DispatchQueue`, qos `.userInitiated`); RMS и session-slot защищены `OSAllocatedUnfairLock` (`AudioRecorder.swift:88-92`).
 - **Зависимости.** `AVFoundation`, `CoreAudio`; владелец — `MenuBarController` (подписывается на `onAutoStop`/`onRecordingError`).
@@ -155,7 +161,7 @@ graph TD
 ### 3.3 Transcription + Providers
 
 - **Ответственность.** Единый протокол для 5 взаимозаменяемых STT-провайдеров, офлайн-фоллбек, опциональная гонка по таймауту.
-- **Публичный контракт.** `protocol TranscriptionService: Sendable { func transcribe(audioURL: URL, options: TranscriptionOptions) async throws -> TranscriptionResult }` (`TranscriptionService.swift:64-66`); `TranscriptionOptions { language, prompt, model }`; `TranscriptionResult { text, providerModel, postProcessing, usedOfflineFallback }`; `TranscriptionError` — 11 кейсов (`TranscriptionError.swift:3-14`); `TranscriptionCoordinator: Sendable` struct, `.run(audioURL:options:) async -> Outcome`, `static .fromPreferences(provider:recordingTarget:wantsRawOutput:) -> TranscriptionCoordinator` (`TranscriptionCoordinator.swift:11-225`); `FallbackTranscriptionService: TranscriptionService` (`FallbackTranscriptionService.swift:15-155`); `enum Endpoints` — 8 захардкоженных `https://` URL (`Endpoints.swift:7-29`).
+- **Публичный контракт.** `protocol TranscriptionService: Sendable { func transcribe(audioURL: URL, options: TranscriptionOptions) async throws -> TranscriptionResult }` (`TranscriptionService.swift:64-66`); `TranscriptionOptions { language, prompt, model }`; `TranscriptionResult { text, providerModel, postProcessing, usedOfflineFallback }`; `TranscriptionError` — 11 кейсов (`TranscriptionError.swift:3-14`); `TranscriptionCoordinator: Sendable` struct, `.run(audioURL:options:) async -> Outcome`, `static .fromPreferences(route:recordingTarget:) -> TranscriptionCoordinator` (`TranscriptionCoordinator.swift:11-225`); `FallbackTranscriptionService: TranscriptionService` (`FallbackTranscriptionService.swift:15-155`); `enum Endpoints` — 8 захардкоженных `https://` URL (`Endpoints.swift:7-29`).
 - **Инварианты.** Провайдер выбирается заново на каждый `kickOffTranscription` (SR-STT-002); офлайн-фоллбек срабатывает только на `notConnectedToInternet`/`networkConnectionLost` или явную гонку по таймауту, никогда на 401/403/5xx (ADR-013); local-primary отключает гонку по таймауту (`TranscriptionCoordinator.swift:117-121`).
 - **Потокобезопасность.** `Sendable`-типы; исполняются в `Task.detached(priority: .userInitiated)` вне main; `fromPreferences` — `@MainActor` (снимок `Preferences`/`Keychain` до запуска фоновой задачи).
 - **Зависимости.** `Networking` (`HTTPClient`, `Endpoints`), `Keychain`, `Preferences`, `WordReplacement`, `PostProcessing`, `ContextRouter`.
@@ -253,8 +259,9 @@ graph TD
 | `idle` | `toggleRecording`, разрешение Microphone выдано/выдаётся | `recording` | `captureRecordingTarget()`, `audioRecorder.startRecording()`, `indicatorController.show()`, start-chime | `MenuBarController.swift:772-823` |
 | `idle` | `toggleRecording`, Microphone отклонён | `idle` | `showMicrophoneDeniedAlert()` (модальный `NSAlert`) | `MenuBarController.swift:779-792,1158-1173` |
 | `idle` | `audioRecorder.startRecording()` бросает не-mic ошибку | `idle` | лог, откат `recordingTarget`/`currentRecordingURL`/`activeRecordingURL`, отдельного alert нет | `MenuBarController.swift:817-822` |
-| `recording` | `toggleRecording` (стоп) успешен | `transcribing` | stop-chime, `indicatorController.showTranscribing()`, `kickOffTranscription()` | `MenuBarController.swift:860-871` |
-| `recording` | `audioRecorder.stopRecording()` бросает | `idle` | сброс UI/target/URL, транскрипция НЕ запускается | `MenuBarController.swift:872-881` |
+| `recording` | `toggleRecording` (стоп) | `transcribing` | Звук остановки и индикатор обработки. Контроллер ждёт completion с эпохой этой записи. | `MenuBarController.stopRecordingFromMenu` |
+| `transcribing` | Рекордер вернул закрытый WAV, эпоха совпадает | `transcribing` | Запуск STT | `MenuBarController.stopRecordingFromMenu` |
+| `transcribing` | Ошибка завершения записи, эпоха совпадает | `idle` | Баннер ошибки записи, сброс UI/target/URL | `MenuBarController.stopRecordingFromMenu` |
 | `recording` | смена устройства, все ретраи миграции исчерпаны (auto-stop) | `idle` | `handleAutoStop()` — partial recording НЕ транскрибируется | `MenuBarController.swift:884-894` |
 | `recording` | `willSleep` | `idle` | `audioRecorder.resetAfterWake()` (неблокирующий) + `resetControllerStateToIdle()`, WAV НЕ удаляется | `MenuBarController.swift:390-399` |
 | `recording` | `didWake`, автомат всё ещё `.recording` (dark-wake fallback) | `idle` | `resetControllerStateToIdle()` | `MenuBarController.swift:439-441` |
@@ -270,8 +277,8 @@ stateDiagram-v2
     [*] --> idle
     idle --> recording: toggleRecording, mic granted
     idle --> idle: toggleRecording, mic denied (alert)
-    recording --> transcribing: toggleRecording (stop) success
-    recording --> idle: stopRecording() throws
+    recording --> transcribing: toggleRecording (stop), finalize WAV
+    transcribing --> idle: WAV finalization failed
     recording --> idle: device-switch retries exhausted (auto-stop)
     recording --> idle: willSleep (resetAfterWake, non-blocking)
     recording --> idle: didWake dark-wake fallback
@@ -284,18 +291,18 @@ stateDiagram-v2
 
 ### 4.2 Жизненный цикл `ActiveSession` в `AudioRecorder`, включая миграцию при смене устройства (ADR-019)
 
-`ActiveSession` — приватная структура, владеющая `converter`/`audioFile`/`inputFormat`/`outputURL`/`tapGroup`/`writerQueue`; ровно один экземпляр активен одновременно (`sessionLock`).
+В `sessionLock` хранится активная сессия с конвертером, входным форматом и объектом `RecordingOutput`. Он владеет WAV, группой tap-callback’ов и очередью записи и сохраняется при смене микрофона.
 
 | Состояние | Событие | Новое состояние | Действие | Заземление |
 |---|---|---|---|---|
 | нет сессии | `startRecording()` — все проверки прошли | активная сессия #N | создать `converter`/`file`/`tap` (`bufferSize: 4096`), `engine.start()`, `isRecording=true` | `AudioRecorder.swift:122-211` |
 | нет сессии | `startRecording()` бросает (`microphoneAccessDenied`/`invalidInputFormat`/`converterUnavailable`/`engineStartFailed`) | нет сессии | откат (удаление созданного файла), `isRecording` остаётся `false` | `AudioRecorder.swift:125-207` |
-| активная сессия | `stopRecording()` | нет сессии, файл возвращён | `removeTap`, `engine.stop()`, атомарный захват+очистка `sessionLock`, `tapGroup.wait()`, `writerQueue.sync{}`, `return outputURL` | `AudioRecorder.swift:213-260` |
+| активная сессия | `stopRecording(completion:)` | сессия отсоединена | Завершение движка и запись WAV идут в фоне. В течение 2 с результат получает главный поток. | `AudioRecorder.stopRecording`, `RecordingOutput.finish` |
 | активная сессия | `.AVAudioEngineConfigurationChange`, `isRecording==true` | `migrating` (generation++) | `removeTap`, `engine.stop()`, `attemptDeviceSwitch(attempt:0, generation:)` | `AudioRecorder.swift:394-411` |
 | `migrating` | `rebindActiveSessionToCurrentDevice()` успех | активная сессия #N+1 (successor, наследует `audioFile`/`outputURL`/`writerQueue`/`tapGroup`, новый `id`/`converter`/`inputFormat`) | новый tap, `installConfigurationObserver()`, `engine.start()` | `AudioRecorder.swift:473-525`; ADR-019 |
 | `migrating` | рестарт бросает, `attempt+1 < 10` | `migrating` (то же generation) | `DispatchQueue.main.asyncAfter(+150ms)` → повторная попытка | `AudioRecorder.swift:433-441` |
 | `migrating` | рестарт бросает, `attempt+1 == 10` (give-up) | нет сессии | `resetAfterWake()` (неблокирующий) + `onAutoStop?()` — WAV не транскрибируется | `AudioRecorder.swift:434-436,446-452` |
-| активная сессия (любая) | `willSleep`/`resetAfterWake()` вызван вручную | нет сессии, WAV orphaned на диске | `rebuildEngine()`, `sessionLock=nil`, `isRecording=false`, RMS=0 — НЕ ждёт `tapGroup`/`writerQueue` | `AudioRecorder.swift:346-363` |
+| активная сессия (любая) | `willSleep`/`resetAfterWake()` вызван вручную | нет сессии, WAV orphaned на диске | `sessionLock=nil`, `isRecording=false`, RMS=0, движок останавливается в фоне. Новый старт создаёт свежий движок | `AudioRecorder.swift:346-363` |
 | `migrating` | любой новый lifecycle-переход (start/stop/reset) до resolve | (generation инвалидировано) | `invalidatePendingDeviceSwitch()`; отложенный ретрай со старым generation молча дропается | `AudioRecorder.swift:417,530-533` |
 
 ```mermaid
@@ -303,13 +310,13 @@ stateDiagram-v2
     [*] --> NoSession
     NoSession --> Recording: startRecording() success
     NoSession --> NoSession: startRecording() throws
-    Recording --> NoSession: stopRecording() (WAV returned)
+    Recording --> NoSession: stopRecording (finalize WAV asynchronously)
     Recording --> Migrating: AVAudioEngineConfigurationChange
     Migrating --> Recording: rebind success (successor session,\nsame audioFile/outputURL/writerQueue/tapGroup)
     Migrating --> Migrating: rebind fails (кроме tapDrainTimedOut),\nattempt < 10 (retry in 150ms)
     Migrating --> NoSession: rebind fails, attempt == 10\nИЛИ tapDrainTimedOut (терминален, без ретрая)\n(resetAfterWake + onAutoStop,\nnot transcribed, WAV orphaned)
     Recording --> NoSession: willSleep / resetAfterWake()\n(WAV orphaned on disk, retention sweeper cleans up)
-    Migrating --> NoSession: stopRecording() between retries\n(isRecording still true, WAV returned normally)
+    Migrating --> NoSession: stopRecording between retries\n(finalize WAV asynchronously)
     Migrating --> NoSession: willSleep / resetAfterWake() between retries\n(pending retry invalidated, WAV orphaned)
 ```
 
@@ -344,7 +351,7 @@ stateDiagram-v2
     WakeRecovery --> Running: resetAfterWake() idempotent\n+ dark-wake fallback cleanup\n+ syncHotkeyBindings() unless recorder armed
 ```
 
-**Известное ограничение.** `LocalWhisperProvider`/`LocalLLMProcessor` оборачивают `Process` в `withCheckedThrowingContinuation` без `withTaskCancellationHandler`; `Task.cancel()` на `willSleep` помечает Swift-задачу отменённой, но не посылает сигнал дочернему процессу — он продолжает работать до штатного завершения. Это заведомый, задокументированный компромисс (ADR-015 «Последствия», `TECH_DEBT_AUDIT.md` F026), а не необнаруженный дефект — см. раздел 14.
+**Отмена локальных процессов.** При отмене распознавания завершается дочерний Whisper CLI. Предварительный процесс ожидает WAV в приватном канале до двух минут. Локальный llama-cli при отмене Swift-задачи может продолжать обработку до штатного завершения (ADR-015, F026).
 
 ---
 
@@ -402,13 +409,14 @@ stateDiagram-v2
 
 | Ключ (`Preferences.Key`) | Тип | Default | Влияние |
 |---|---|---|---|
+| `onDeviceOnly` | Bool | Архивный параметр | Все записи обрабатываются на Mac независимо от значения, сохранённого прежней версией. |
 | `provider` | `TranscriptionProvider` (String) | `openai` | STT-провайдер для следующей записи |
 | `modelOpenAI` | String | `gpt-4o-mini-transcribe` | Модель OpenAI STT (и Polza.ai — общий ключ, `Preferences.swift:210`) |
 | `modelOpenRouter` | String | `openai/gpt-4o-audio-preview` | Модель OpenRouter audio-chat |
 | `modelGroq` | String | `whisper-large-v3-turbo` | Модель Groq STT |
 | `localWhisperBinaryPath` | String | `""` | Путь к `whisper.cpp` CLI (STT + офлайн-фоллбек) |
 | `localWhisperModelPath` | String | `""` | Путь к GGML-модели `whisper.cpp` |
-| `language` | `TranscriptionLanguage` (String) | `auto` | Язык, передаваемый провайдеру (`auto` = не передавать) |
+| `language` | `TranscriptionLanguage` (String) | `auto` | Язык, передаваемый провайдеру (`auto` для локального CLI передаётся как `-l auto`) |
 | `autoPaste` | Bool | `true` | Разрешает попытку guarded Cmd+V; иначе только буфер обмена |
 | `sounds` | Bool | `true` | start/stop/done chimes |
 | `indicatorStyle` | `IndicatorStyle` (String) | `minimal` | Стиль плавающего индикатора |
@@ -433,7 +441,7 @@ stateDiagram-v2
 | `localLLMBinaryPath` | String | `""` | Путь к `llama-cli` |
 | `localLLMModelPath` | String | `""` | Путь к GGUF-модели |
 | `vocabularyHints` | String | `""` | STT prompt bias (технические термины) |
-| `wordReplacements` | JSON `[WordReplacement]` | 16 встроенных правил | Пост-транскрипционные замены слов |
+| `wordReplacements` | JSON `[WordReplacement]` | 18 встроенных правил | Пост-транскрипционные замены слов |
 | `appLanguage` | `AppLanguage` (String) | `ru` | Язык интерфейса |
 | `autoOfflineOnTimeout` | Bool | `false` | Включает race по таймауту cloud→local (только menu bar, нет в SettingsView) |
 | `autoOfflineTimeoutSeconds` | Int | `10` | Порог гонки, 1…3600с (собственного UI-контрола нет) |
@@ -465,6 +473,17 @@ stateDiagram-v2
 
 ## 6. Внешние интерфейсы
 
+Действующие обращения выполняются только по команде пользователя.
+
+| Адресат | Метод | Тело запроса | Что уходит | Таймаут | Обработка кодов ответа |
+|---|---|---|---|---|---|
+| GitHub Releases API | `GET https://api.github.com/repos/LexorCrypto/whisper-hot/releases/latest` | без тела, заголовок `Accept: application/vnd.github+json` | Ничего из содержимого диктовки; только сам факт запроса версии | 15с | 403/429 → сообщение о rate-limit; 2xx → сравнение semver; иначе HTTP-код/generic-ошибка |
+| HuggingFace | `GET https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin` | без тела | Ничего пользовательского | не задан явно (delegate-based download) | 2xx + размер ≥ 700 МБ + SHA-1 `01bf15bedffe9f39d65c1b6ff9b687ea91f59e0e` → успех; иначе `.failed` |
+| Homebrew (`brew install whisper-cpp`) | subprocess, не HTTP напрямую | argv `brew install whisper-cpp` | Полное окружение процесса (`ProcessInfo.processInfo.environment`) передаётся subprocess'у как есть — см. SR-SEC-риск F031 | не задан | ненулевой код выхода → `.failed(message)` |
+
+<details>
+<summary>Исторические сетевые интерфейсы диктовки, заменены ADR-020</summary>
+
 | Адресат | Метод | Тело запроса | Что уходит | Таймаут | Обработка кодов ответа |
 |---|---|---|---|---|---|
 | OpenAI STT | `POST https://api.openai.com/v1/audio/transcriptions` | multipart: `file`(audio/wav), `model`, опц. `language`, опц. `prompt`, `response_format=json` | Аудио, модель, язык, технический словарь-подсказка | 60с (per-request) / 180с (session cap) | 2xx → JSON `{text}`; иначе `TranscriptionError.httpError(status,body)`, тело обрезано до 300 симв. в UI |
@@ -476,19 +495,10 @@ stateDiagram-v2
 | Polza.ai PP | `POST https://polza.ai/api/v1/chat/completions` | тот же класс | то же | 60с / 180с | то же |
 | OpenRouter PP | `POST https://openrouter.ai/api/v1/chat/completions` | тот же класс + заголовки `HTTP-Referer: https://github.com/LexorCrypto/whisper-hot` (другое значение, чем у OpenRouter STT), `X-Title: WhisperHot` | то же + провайдер-атрибуция | 60с / 180с | то же |
 | Custom HTTPS PP | `POST <customEndpointURL>` | тот же класс, требуется схема `https` | Текст, API-ключ выбранного endpoint'а | 60с / 180с | то же |
-| GitHub Releases API | `GET https://api.github.com/repos/LexorCrypto/whisper-hot/releases/latest` | без тела, заголовок `Accept: application/vnd.github+json` | Ничего из содержимого диктовки; только сам факт запроса версии | 15с | 403/429 → сообщение о rate-limit; 2xx → сравнение semver; иначе HTTP-код/generic-ошибка |
-| HuggingFace | `GET https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin` | без тела | Ничего пользовательского | не задан явно (delegate-based download) | 2xx + размер ≥ 700 МБ + SHA-1 `01bf15bedffe9f39d65c1b6ff9b687ea91f59e0e` → успех; иначе `.failed` |
-| Homebrew (`brew install whisper-cpp`) | subprocess, не HTTP напрямую | argv `brew install whisper-cpp` | Полное окружение процесса (`ProcessInfo.processInfo.environment`) передаётся subprocess'у как есть — см. SR-SEC-риск F031 | не задан | ненулевой код выхода → `.failed(message)` |
 
-**Полностью офлайн конфигурации:**
+</details>
 
-| Конфигурация | Сетевые запросы конвейера диктовки |
-|---|---|
-| Provider = Local whisper.cpp, PP выключен или PP = Local LLM | Ноль запросов — весь конвейер выполняется subprocess'ами (`LocalWhisperProvider.swift:3-8`, `LocalLLMProcessor.swift:3-8`) |
-| Provider = любой облачный, PP выключен | STT-запрос уходит; PP-запросов нет |
-| Provider = Local whisper.cpp, PP = облачный | Только PP-запрос содержит текст; аудио никуда не уходит |
-
-Ручная проверка обновлений и установка/загрузка локальной модели остаются отдельными сетевыми действиями независимо от выбранной конфигурации провайдеров — они не содержат содержимого диктовки и не считаются нарушением «полностью офлайн» режима.
+При обычной диктовке и повторе используются только установленные на Mac модели. Установка и проверка версии запускаются пользователем отдельно.
 
 ---
 
@@ -512,12 +522,12 @@ stateDiagram-v2
 | SR-AUD-010 | Ожидание дренажа tap-callback'ов старой сессии при миграции **ОГРАНИЧЕНО** таймаутом `tapDrainTimeout=500` мс; при превышении **ОБЯЗАНА** быть брошена `AudioError.tapDrainTimedOut`, а исходная сессия — возвращена в `sessionLock` без изменений. | `AudioRecorder.swift:86,493-497` | §3.2 |
 | SR-AUD-019 | `AudioError.tapDrainTimedOut` **ОБЯЗАН** быть терминальным: перехватываться отдельным типизированным `catch` и вести прямо на `abandonSwitch(reason:)`, **НЕ ДОЛЖЕН** попадать в общий ретрай-путь. Обоснование: дренаж ждёт на главном потоке, поэтому ретраи умножали бы блокировку до `deviceSwitchMaxAttempts × tapDrainTimeout` (до 5 с замороженного меню-бара) — ровно тот стопор, ради предотвращения которого таймаут и введён. Заклинивший callback не расклинивается повтором. Худший случай блокировки главного потока на этом пути — **один** дренаж 500 мс. | `AudioRecorder.swift:427-432,444-452`; `decisions.md:487-495`; находка [P1] Codex-аудита `396fb9a..7e9b4e0` | §3.2 |
 | SR-AUD-011 | Каждая попытка миграции **ОБЯЗАНА** быть привязана к поколению (`deviceSwitchGeneration`); отложенный ретрай с несовпадающим поколением **ОБЯЗАН** быть отброшен без действия (`guard generation == deviceSwitchGeneration else { return }`). Поколение инкрементируется двумя разными путями: начало НОВОЙ миграции — инлайн-инкремент в `handleConfigurationChange()`; отмена ОЖИДАЮЩЕГО ретрая обычным lifecycle-переходом (`startRecording()`/`stopRecording()`/`resetAfterWake()`) — через `invalidatePendingDeviceSwitch()`. Во время активной миграции `isRecording` остаётся `true`, поэтому вызов `startRecording()` в этот момент **ОБЯЗАН** сразу вернуть `AudioError.alreadyRecording` на guard'е `!isRecording`, не доходя до инвалидатора. | `AudioRecorder.swift:74,402-403,413-417,530-533` | §3.2 |
-| SR-AUD-012 | Если ни одна из `deviceSwitchMaxAttempts` попыток не дала пригодного формата, приложение **ОБЯЗАНО** остановить запись через неблокирующий `resetAfterWake()`, а **НЕ ДОЛЖНО** вызывать `stopRecording()` на этом пути (блокирует главный поток на `tapGroup.wait()` при заклинившем callback). | `AudioRecorder.swift:434-436,446-452`; `decisions.md:508-512` (ADR-019) | §3.2, AC-2.3 |
+| SR-AUD-012 | Если ни одна из `deviceSwitchMaxAttempts` попыток не дала пригодного формата, приложение **ОБЯЗАНО** остановить запись через неблокирующий `resetAfterWake()`, а **НЕ ДОЛЖНО** вызывать `stopRecording()` на этом пути. | `AudioRecorder.swift:434-436,446-452`; `decisions.md:508-512` (ADR-019) | §3.2, AC-2.3 |
 | SR-AUD-013 | Частичная запись, остановленная через auto-stop, **НЕ ДОЛЖНА** передаваться на транскрибацию — `MenuBarController.handleAutoStop()` **ОБЯЗАН** вернуть автомат в `idle` без запуска `TranscriptionCoordinator`. | `MenuBarController.swift:884-894` | §3.2, AC-2.3 |
 | SR-AUD-014 | `resetAfterWake()` **НЕ ДОЛЖЕН** ожидать `tapGroup` или `writerQueue` ни при каких обстоятельствах — метод **ОБЯЗАН** быть best-effort и неблокирующим, включая пересборку движка. | `AudioRecorder.swift:346-363` | §3.2, §4 (НФТ «Надёжность») |
 | SR-AUD-015 | Callback тап-обработчика (`processTapBuffer`) **ОБЯЗАН** проверять принадлежность своей сессии текущему `sessionLock` (`isLive`) перед любой записью или обновлением RMS и молча завершаться, если сессия более не активна. | `AudioRecorder.swift:264-277` | §3.2 |
 | SR-AUD-016 | `installConfigurationObserver()` **ОБЯЗАН** быть идемпотентным (сначала снимать прежний observer), чтобы повторное использование движка при миграции не накапливало дублирующиеся подписки. | `AudioRecorder.swift:367-379` | §3.2 |
-| SR-AUD-017 | `stopRecording()` **ОБЯЗАН**: снять tap, остановить движок, атомарно захватить и очистить `sessionLock`, дождаться `tapGroup.wait()` и `writerQueue.sync{}` (без таймаута), и только затем вернуть `outputURL`. | `AudioRecorder.swift:213-260` | §3.1 |
+| SR-AUD-017 | При остановке рекордер сразу отсоединяет текущую сессию. Остановка движка, завершение tap-callback’ов, запись последних буферов и закрытие WAV выполняются вне главного потока. Completion на главном потоке вызывается один раз. Успех возвращает URL закрытого WAV. Запись с нулём кадров проходит через проверку тишины и даёт сообщение «Речь не обнаружена». Ошибка конверсии или записи и превышение общего срока 2 с завершаются ошибкой без передачи файла в STT. Следующая запись использует отдельный файл и очереди. | `AudioRecorder.stopRecording`, `RecordingOutput.finish`, `RecordingStopTests` | §3.1 |
 | SR-AUD-018 | `computeRMS()` **ОБЯЗАН** возвращать `0` для любого формата буфера, отличного от `.pcmFormatFloat32` — известное ограничение; отдельное диагностическое логирование первого такого несовпадения **НЕ РЕАЛИЗОВАНО** на 0.9.2 (см. раздел 14). | `AudioRecorder.swift:627-631`; `TECH_DEBT_AUDIT.md:52` (F017) | §4 (НФТ) |
 
 ### 7.2 `SR-HK-*` — Хоткеи (9)
@@ -536,32 +546,36 @@ stateDiagram-v2
 
 ### 7.3 `SR-STT-*` — Транскрипция, провайдеры, технический словарь (16)
 
+> Требования к облачным сервисам в этой таблице архивные. Для текущей поставки действует ADR-020.
+
 | ID | Требование | Заземление | PRD |
 |---|---|---|---|
-| SR-STT-001 | Приложение **ОБЯЗАНО** поддерживать ровно пять STT-провайдеров: OpenAI, OpenRouter, Groq, Polza.ai, Local whisper.cpp (`Preferences.provider`). | `Preferences.swift:524-575` | §3.3 |
-| SR-STT-002 | Смена провайдера в Settings **ОБЯЗАНА** применяться к следующей же записи без перезапуска — `TranscriptionCoordinator.fromPreferences` **ОБЯЗАН** читать `Preferences.provider` заново при каждом `kickOffTranscription`. | `TranscriptionCoordinator.swift:110-121,185-216`; `MenuBarController.swift:909-913` | §3.3, AC-3.2 |
+| SR-STT-001 | Для новой записи и повтора приложение **ОБЯЗАНО** использовать локальный whisper.cpp. | ADR-020 | §3.3 |
+| SR-STT-002 | При обновлении со старой версии сохранённые значения провайдера и таймаута **НЕ ДОЛЖНЫ** активировать сетевое распознавание. | ADR-020 | §3.3, AC-3.2 |
 | SR-STT-003 | OpenAI и Groq **ОБЯЗАНЫ** использовать `OpenAICompatibleSTTProvider` против `/v1/audio/transcriptions` (multipart: `file`, `model`, опц. `language`, опц. `prompt`, `response_format=json`); Polza.ai **ОБЯЗАН** использовать тот же класс против `polza.ai/api/v1/audio/transcriptions`. | `Endpoints.swift:8-10,20-22,25-27`; `OpenAICompatibleSTTProvider.swift:39-121` | §3.3, AC-3.1 |
 | SR-STT-004 | OpenRouter **ОБЯЗАН** использовать `POST /api/v1/chat/completions` с `input_audio` (base64 WAV), `temperature=0` и ограничивающим системным промптом «вернуть только транскрипт», а **НЕ** выделенный `/audio/transcriptions`. | `OpenRouterAudioProvider.swift:3-33`; `Endpoints.swift:13-18` | §3.3 |
-| SR-STT-005 | Пустой (после trim) ответ от любого провайдера **ОБЯЗАН** трактоваться как `TranscriptionError.emptyTranscript`. | `OpenAICompatibleSTTProvider.swift:116-119`; `LocalWhisperProvider.swift:118-123` | §3.3 |
+| SR-STT-005 | При пустом WAV или записи из одних нулевых отсчётов приложение **ОБЯЗАНО** показать «Речь не обнаружена» и завершить обработку до вызова STT и вставки текста. Любой ненулевой отсчёт проходит эту проверку. Пустой после trim ответ вызванного провайдера даёт `TranscriptionError.emptyTranscript`. | `RecordingSilenceDetector.swift`, `TranscriptionCoordinator.run`, `LocalWhisperProvider.swift`, `OpenAICompatibleSTTProvider.swift` | §3.3 |
 | SR-STT-006 | Отсутствующий или пустой (после trim) API-ключ **ОБЯЗАН** приводить к `TranscriptionError.missingAPIKey` **до** отправки HTTP-запроса. | `OpenAICompatibleSTTProvider.swift:40-49` | §3.3, AC-3.3 |
 | SR-STT-007 | Аудиофайл, превышающий лимит размера выбранного облачного провайдера, **ОБЯЗАН** отклоняться с `TranscriptionError.audioFileTooLarge` до сборки multipart/base64-тела: 25 MiB (`25*1024*1024` байт) для OpenAI/Groq/Polza.ai, 8 MiB (`8*1024*1024` байт) для OpenRouter. | `OpenAICompatibleSTTProvider.swift:18,28,62-67`; `OpenRouterAudioProvider.swift:16-20` | §3.3, AC-3.4 |
 | SR-STT-008 | Local whisper.cpp **ОБЯЗАН** считаться готовым (`isLocalWhisperReady`) только когда `localWhisperBinaryPath` непуст и исполняем, а `localWhisperModelPath` непуст и существует; при недоступности одного из путей **ОБЯЗАНЫ** бросаться `TranscriptionError.localBinaryNotFound`/`localModelNotFound`. | `Preferences.swift:194-200`; `LocalWhisperProvider.swift:18-24` | §3.3 |
-| SR-STT-009 | Local whisper.cpp **ОБЯЗАН** запускаться subprocess'ом с аргументами `-m <model> -f <wav> -nt -np`, дополняемыми `-l <language>` при языке ≠ Auto и `--prompt <hints>` при непустой подсказке; ненулевой код выхода **ОБЯЗАН** давать `TranscriptionError.localProcessFailed` со stderr, обрезанным до 300 символов в отображаемом описании. | `LocalWhisperProvider.swift:41-53,97,107-114`; `TranscriptionError.swift:45-47` | §3.3, AC-3.1 |
+| SR-STT-009 | Local whisper.cpp **ОБЯЗАН** передавать CLI выбранный язык, включая `-l auto`, и непустые подсказки через `--prompt`. Стандартный CLI Homebrew может ожидать готовый WAV в приватном stdin во время записи. Пользовательские CLI получают путь к файлу. Ошибка процесса передаётся как `localProcessFailed`. | `LocalWhisperProvider.swift`, `WhisperCLIPreparation.swift` | §3.3, AC-3.1 |
 | SR-STT-010 | Язык распознавания **ОБЯЗАН** принимать `.auto` либо один из 14 явных кодов (en,ru,lv,de,fr,es,it,pt,pl,tr,uk,ja,ko,zh); при `.auto` параметр языка провайдеру **НЕ ДОЛЖЕН** передаваться. | `TranscriptionService.swift:5-21`; `OpenAICompatibleSTTProvider.swift:83-85`; `LocalWhisperProvider.swift:47-49` | §3.3 |
 | SR-STT-011 | Непустая (после trim) подсказка распознавания (`Preferences.vocabularyHints`) **ОБЯЗАНА** передаваться выбранному STT-провайдеру одним из трёх разных способов в зависимости от транспорта: OpenAI-совместимые провайдеры (OpenAI/Groq/Polza.ai) — multipart-полем `prompt`; OpenRouter — текстом внутри `user`-сообщения («Context hints: …», НЕ отдельным API-полем); Local whisper.cpp — флагом `--prompt` subprocess'а. | `MenuBarController.swift:918-921`; `OpenAICompatibleSTTProvider.swift:86-88`; `OpenRouterAudioProvider.swift:76-78`; `LocalWhisperProvider.swift:50-52` | §3.7, AC-7.3 |
-| SR-STT-012 | После получения сырого текста от провайдера, но до LLM-постобработки, приложение **ОБЯЗАНО** последовательно применить все правила `Preferences.wordReplacements`, передавая результат каждого следующему; пустой список правил **НЕ ДОЛЖЕН** запускать преобразование. | `TranscriptionCoordinator.swift:40-43`; `WordReplacement.swift:17-25,48-54` | §3.7, AC-7.1, AC-7.2 |
-| SR-STT-013 | Каждое правило замены слов **ОБЯЗАНО** сопоставляться регистронезависимо по подстроке (`.caseInsensitive`, не по границе слова) и подставлять «на» ровно в заданном регистре; правило с пустым «от» **ОБЯЗАНО** быть no-op, правило с пустым «на» удаляет совпадение. | `WordReplacement.swift:17-25` | §3.7 |
-| SR-STT-014 | При отсутствующем или неразбираемом сохранённом JSON списка замен приложение **ОБЯЗАНО** молча вернуть 16 встроенных правил по умолчанию (`WordReplacement.defaults`), без ошибки пользователю. | `Preferences.swift:275-287` | §3.7, AC-7.4 |
+| SR-STT-012 | До LLM-постобработки приложение **ОБЯЗАНО** применить правила `Preferences.wordReplacements` в порядке списка. Если совпадения пересекаются, приоритет у более длинного выражения (по числу символов). При равной длине действует порядок списка. Результат замены доступен последующим правилам. Пустой список сохраняет исходный текст. | `TranscriptionCoordinator.run`, `WordReplacement.applyAll` | §3.7, AC-7.1, AC-7.2 |
+| SR-STT-013 | Правило замены **ОБЯЗАНО** находить целые слова и фразы без учёта регистра, с учётом букв и цифр Unicode. Дефис внутри слова и подчёркивание соединяют части слова. Поле «на» подставляется буквально. Пустое «от» пропускается, пустое «на» удаляет совпадение. | `WordReplacement.swift`, `WordReplacementTests.swift` | §3.7 |
+| SR-STT-014 | При отсутствующем или неразбираемом сохранённом JSON списка замен приложение **ОБЯЗАНО** молча вернуть 18 встроенных правил по умолчанию (`WordReplacement.defaults`), без ошибки пользователю. | `Preferences.swift:275-287` | §3.7, AC-7.4 |
 | SR-STT-015 | Хоткей ⌥⌘⇧5 (raw-output) **ОБЯЗАН** пропускать LLM-постобработку для этой записи и **НЕ ДОЛЖЕН** менять выбранный STT-провайдер или модель. | `MenuBarController.swift:762-777`; `TranscriptionCoordinator.swift:129,135-137` | §3.3, AC-3.5 |
 | SR-STT-016 | HTTP-запросы облачного STT **ОБЯЗАНЫ** выполняться через общую эфемерную сессию `HTTPClient.shared` (`waitsForConnectivity=false`, `timeoutIntervalForRequest=60с`, `timeoutIntervalForResource=180с`), а **НЕ** через `URLSession.shared`. | `HTTPClient.swift:14-33`; `OpenAICompatibleSTTProvider.swift:23,30`; `OpenRouterAudioProvider.swift:23,28` | §4 (НФТ) |
 
 ### 7.4 `SR-LLM-*` — Пост-обработка и пресеты (12)
 
+> Требования к облачным сервисам в этой таблице архивные. Для текущей поставки действует ADR-020.
+
 | ID | Требование | Заземление | PRD |
 |---|---|---|---|
 | SR-LLM-001 | LLM-постобработка **ОБЯЗАНА** быть выключена по умолчанию (`postProcessingEnabled=false`) и **НЕ ДОЛЖНА** создаваться, если запрошен raw-output. | `Preferences.swift:57`; `TranscriptionCoordinator.swift:129,135-137` | §3.5, AC-5.2 |
 | SR-LLM-002 | Приложение **ОБЯЗАНО** поддерживать ровно шесть пресетов постобработки: cleanup (дефолт), email, slack, technical, translate_en, custom — каждый со своим системным промптом и требованием «вернуть только преобразованный текст без комментариев». | `PostProcessingPreset.swift:6-51` | §3.5 |
-| SR-LLM-003 | Приложение **ОБЯЗАНО** поддерживать шесть провайдеров постобработки: OpenRouter (дефолт), OpenAI, Groq, Polza.ai, произвольный HTTPS-endpoint, Local LLM (`llama-cli`). | `Preferences.swift:460-466` | §3.5 |
+| SR-LLM-003 | Включённая постобработка **ОБЯЗАНА** использовать локальный llama.cpp. При ошибке редактора пользователь получает текст после словарных замен. | ADR-020 | §3.5 |
 | SR-LLM-004 | Пользовательский HTTPS-endpoint для постобработки **ОБЯЗАН** приниматься только со схемой `https`; **НЕ ДОЛЖЕН** приниматься `http`, включая `http://localhost`. | `Preferences.swift:501-506`; `decisions.md:186-198` (ADR-011) | §3.5, AC-5.3 |
 | SR-LLM-005 | Постобработка **ОБЯЗАНА** получать на вход текст после применения замен слов (SR-STT-012), а **НЕ** сырой текст STT. | `TranscriptionCoordinator.swift:40-77` | §3.5 |
 | SR-LLM-006 | Сбой постобработки (сетевой, HTTP, отсутствующий ключ, некорректная схема ответа, пустой ответ) **НЕ ДОЛЖЕН** приводить к потере распознанного текста — координатор **ОБЯЗАН** вернуть текст после замен слов с `postProcessing=.failed(reason:)`, а не завершить весь конвейер ошибкой. | `TranscriptionCoordinator.swift:72-96` | §3.5, AC-5.4 |
@@ -627,8 +641,8 @@ stateDiagram-v2
 | SR-SEC-009 | При политике `.untilQuit` приложение **ОБЯЗАНО** удалить все аудиофайлы (включая активный) как на `applicationWillTerminate`, так и (компенсирующе, для force-quit/краха) при следующем `applicationDidFinishLaunching`. | `AppDelegate.swift:8-20,41-49` | §3.15, AC-15.5 |
 | SR-SEC-010 | App Sandbox (`com.apple.security.app-sandbox`) **НЕ ДОЛЖЕН** быть включён; единственный задекларированный entitlement **ОБЯЗАН** оставаться `com.apple.security.device.audio-input`. | `Resources/WhisperHot.entitlements:1-8`; `decisions.md:169-182` | §3.15 |
 | SR-SEC-011 | Приложение **НЕ ДОЛЖНО** подключать сторонний SDK аналитики/телеметрии; `Package.swift` **ОБЯЗАН** оставаться без внешних зависимостей. | `Package.swift:1-23`; `docs/archive/whisper-original-plan.md:402-405` | §1.3, §5 |
-| SR-SEC-012 | Единственный конвейерный сетевой трафик диктовки **ОБЯЗАН** уходить только по HTTPS выбранному пользователем провайдеру; обновление приложения, установка локальной модели с HuggingFace и запуск Homebrew (`brew install whisper-cpp`, с полным унаследованным окружением процесса) — единственные прочие исходящие действия, и они **НЕ ДОЛЖНЫ** содержать содержимое диктовки. | `UpdateChecker.swift:43`; `WhisperInstaller.swift:26,144-145` | §3.15 |
-| SR-SEC-013 | При Local whisper.cpp основным провайдером и (опционально) Local LLM для постобработки конвейер диктовки **НЕ ДОЛЖЕН** выполнять ни одного сетевого запроса. | `LocalWhisperProvider.swift:3-8`; `LocalLLMProcessor.swift:3-8` | §3.15, AC-15.3 |
+| SR-SEC-012 | Установка движка, загрузка модели и проверка версии **ОБЯЗАНЫ** начинаться по явной команде и выполняться без данных диктовки. | ADR-020 | §3.15 |
+| SR-SEC-013 | Все пути диктовки, локального повтора и постобработки **ОБЯЗАНЫ** работать без сетевых запросов. Результат помещается в буфер текущего Mac. | ADR-020 | §3.15, AC-15.3 |
 | SR-SEC-014 | Устаревший Keychain-элемент с ACL от версии 0.7.1 **НЕ ДОЛЖЕН** чиниться автоматически (репарация признана рискованной и отменена ADR-018); при столкновении с ним пользователь **МОЖЕТ** увидеть системный prompt при реальном использовании ключа — принятый компромисс. | `decisions.md:402-443` (ADR-018) | §3.11 |
 
 ### 7.9 `SR-UI-*` — Интерфейс, индикатор, локализация (12)
@@ -695,12 +709,14 @@ stateDiagram-v2
 
 ## 8. Таксономия ошибок и восстановление
 
-### 8.1 `AudioError` (7 кейсов, `AudioError.swift:3-10`)
+### 8.1 `AudioError` (9 кейсов, `AudioError.swift`)
 
 | Случай | Когда возникает | Что видит пользователь | Стратегия восстановления | Теряются ли данные |
 |---|---|---|---|---|
 | `alreadyRecording` | Повторный `startRecording()` при активной сессии | Не показывается — состояние UI уже `recording`, повторный вызов физически недостижим через нормальный UI-путь | Нет действия (defensive guard) | Нет |
-| `notRecording` | `stopRecording()` без активной сессии | Не показывается напрямую — лог + сброс UI в `idle` | `stopRecordingFromMenu` catch-ветка сбрасывает UI | Нет |
+| `notRecording` | Остановка без активной сессии | Баннер ошибки записи | Возврат в `idle` | Нет |
+| `recordingStopTimedOut` | Завершение движка, tap или файлового вывода заняло более 2 с | Баннер ошибки записи | Можно начать новую запись | Незавершённый WAV остаётся под политикой хранения |
+| `incompleteRecording` | Сбой преобразования или записи хотя бы одного буфера | Баннер ошибки записи | Можно начать новую запись | Неполный WAV остаётся под политикой хранения |
 | `microphoneAccessDenied` | Microphone не `.authorized` при `startRecording()` | Модальный `NSAlert` «Microphone access denied» → System Settings | Пользователь выдаёт разрешение вручную | Нет (запись не начиналась) |
 | `invalidInputFormat` (initial start) | `sampleRate<=0` или `channelCount<=0` у входа при `startRecording()`, до создания WAV | Не показывается отдельно — лог | Следующий старт снова вызывает `rebuildEngine()` | Нет — WAV ещё не создан на диске в этот момент, `removeItem` — no-op |
 | `invalidInputFormat` (migration recovery) | То же условие в Фазе A `rebindActiveSessionToCurrentDevice()` при смене устройства | Не показывается пользователю напрямую | Ретрай (до 10 попыток, SR-AUD-009) | Нет — файл миграции не трогается, исходная сессия остаётся активной в слоте |
@@ -710,7 +726,7 @@ stateDiagram-v2
 | `engineStartFailed(underlying:)` (migration recovery) | `engine.start()` бросил ошибку в Фазе C `rebindActiveSessionToCurrentDevice()` | Не показывается пользователю напрямую | Ретрай — successor **намеренно остаётся** в `sessionLock`, владея тем же `audioFile`/`outputURL` | Нет — файл НЕ удаляется, тот же дубль продолжается на следующей попытке |
 | `tapDrainTimedOut` (migration recovery, Фаза B) | Дренаж `tapGroup` при миграции устройства превысил 500 мс | Не показывается пользователю напрямую | **Терминален, не ретраится** — сразу auto-stop через неблокирующий `resetAfterWake()` (SR-AUD-019) | WAV **не удаляется** — остаётся orphaned на диске, транскрипция не запускается; удаляется только согласно политике `AudioRetention` (§5.6) |
 
-**Примечание про удаление файла.** В `startRecording()` реальное удаление (`try? FileManager.default.removeItem`) — no-op для `invalidInputFormat`/`converterUnavailable`, поскольку `AVAudioFile` там ещё не создан; оно становится значимым только при отказе создания самого `AVAudioFile` (ошибка прокидывается как есть, не оборачивается ни в один из этих 7 кейсов `AudioError`, `AudioRecorder.swift:149-168`) либо при отказе `engine.start()` (`AudioRecorder.swift:198-207`).
+**Примечание про удаление файла.** В `startRecording()` реальное удаление (`try? FileManager.default.removeItem`) — no-op для `invalidInputFormat`/`converterUnavailable`, поскольку `AVAudioFile` там ещё не создан; оно становится значимым только при отказе создания самого `AVAudioFile` (ошибка прокидывается как есть, не оборачивается в `AudioError`, `AudioRecorder.swift:149-168`) либо при отказе `engine.start()` (`AudioRecorder.swift:198-207`).
 
 ### 8.2 `TranscriptionError` (11 кейсов, `TranscriptionError.swift:3-14`)
 
@@ -834,7 +850,7 @@ WhisperHot обрабатывает потенциально чувствите�
 
 ### 10.3 Что уходит в сеть и при какой конфигурации
 
-См. раздел 6 (внешние интерфейсы) для полной таблицы. Сводно: аудио уходит только выбранному STT-провайдеру по HTTPS; текст (после замен слов) — только выбранному PP-провайдеру по HTTPS, если постобработка включена; версия приложения — в ручном запросе проверки обновлений к GitHub API; ничего из этого не является аналитикой использования (SR-SEC-011, SR-SEC-012).
+Сеть нужна для явно запрошенной установки движка, скачивания модели или проверки версии. Диктовка, правка и локальный повтор не передают звук, текст или подсказки внешним сервисам.
 
 ### 10.4 Entitlements и требования TCC
 
@@ -861,15 +877,15 @@ WhisperHot обрабатывает потенциально чувствите�
 
 ### 11.1 Источник истины версии
 
-`Resources/Info.plist → CFBundleShortVersionString` — единственный источник истины отображаемой пользователю версии (SR-REL-001, `ARCHITECTURE.md:398-405`). На момент написания все источники синхронизированы на `0.10.1`:
+`Resources/Info.plist → CFBundleShortVersionString` — единственный источник истины отображаемой пользователю версии (SR-REL-001, `ARCHITECTURE.md:398-405`). На момент написания все источники синхронизированы на `0.11.0`:
 
 | Файл | Значение | Роль |
 |---|---|---|
-| `Resources/Info.plist` (`CFBundleShortVersionString`) | `0.10.1` | Источник истины (shipping) |
-| `Resources/Info.plist` (`CFBundleVersion`) | `26` | Build number |
-| `VERSION` | `0.10.1` | Tooling-дубль для скриптов сборки/лендинга |
-| `landing/lib/version.ts` (`BUILD_VERSION`) | `0.10.1` | Build-time fallback для лендинга; runtime `VersionSync` компонент подтягивает актуальную версию с GitHub Releases поверх этого fallback |
-| `CHANGELOG.md` (верхняя секция) | `## [0.10.1] — 2026-09-16` | Публичная история релиза |
+| `Resources/Info.plist` (`CFBundleShortVersionString`) | `0.11.0` | Источник истины (shipping) |
+| `Resources/Info.plist` (`CFBundleVersion`) | `27` | Build number |
+| `VERSION` | `0.11.0` | Tooling-дубль для скриптов сборки/лендинга |
+| `landing/lib/version.ts` (`BUILD_VERSION`) | `0.11.0` | Build-time fallback для лендинга; runtime `VersionSync` компонент подтягивает актуальную версию с GitHub Releases поверх этого fallback |
+| `CHANGELOG.md` (верхняя секция) | `## [0.11.0] — 2026-12-03` | Публичная история релиза |
 
 ### 11.2 `build.sh` — нормативная процедура
 
@@ -907,12 +923,13 @@ WhisperHot обрабатывает потенциально чувствите�
 
 ## 12. Стратегия верификации
 
-### 12.1 Автотесты (56 тестов, 6 файлов — точное число получено `grep -c 'func test' Tests/WhisperHotTests/*.swift`, совпадает с заявленным в `CHANGELOG.md:37` числом для 0.9.2)
+### 12.1 Автотесты
 
 | Файл | Тестов | Что защищает |
 |---|---|---|
 | `ContextRouterTests.swift` | 15 | Дефолтные mapping'и (Slack/Mail/VS Code/Xcode/Telegram), generic-браузеры, unknown app, пустой список правил, custom override/fallback, порядок первого совпадения, wildcard-shadowing. **Не покрывает**: производственный `ContextRouter.resolve` вызывается только в 3 из 15 тестов (`testNilTargetMatchesFallback`, `testSlackMatchesCasual`, `testNilTargetMatchesWildcard`), все три раза с `target: nil`, причём в `testSlackMatchesCasual` результат отбрасывается через `_ =` и не утверждается ничего — это смоук-вызов, а не проверка; 12 тестов используют локальный helper `resolveByBundleID`, который переимплементирует matching-логику и явно пропускает title-based правила, а не вызывает `resolve`; реальный `NSRunningApplication` + AX-запрос заголовка окна (`windowTitle(for:)`) не тестируется вовсе — title-правило проверяется только на уровне модели `ContextRule` |
-| `WordReplacementTests.swift` | 12 | Точная замена, регистронезависимость (ASCII+кириллица), замена всех вхождений, пустое «от» (no-op), пустое «на» (удаление), сохранение несовпавшего текста, пустой список правил, цепочки правил по порядку, дефолтные 16 русско-технических замен, намеренный substring-эффект («пушка→pushка») |
+| `WordReplacementTests.swift` | 16 | Границы слов Unicode, кириллица, составные символы, дефисы, приоритет фраз, буквальная подстановка, пустые поля, цепочки правил и встроенные замены. «Пушка» сохраняется целиком. |
+| `RecordingSilenceTests.swift` | 3 | На синтетических WAV проверяются пустая и нулевая записи, передача провайдеру минимального ненулевого отсчёта в последнем блоке и отмена. |
 | `KeychainTests.swift` | 11 | Round-trip save/read строк и `Data`, `itemNotFound` для отсутствующего item, overwrite, idempotent delete, изоляция между service/account, `invalidData` для не-UTF8 через строковый API |
 | `HistoryStoreTests.swift` | 10 | Пустое fresh-хранилище, создание файла при append, отсутствие plaintext в сыром ciphertext, round-trip decrypt + newest-first порядок, orphan-guard (удалённый ключ → `decryptionFailed`), неверная длина ключа (16 байт) → `decryptionFailed`, prune по возрасту, prune по max-entries, retention=0 (бессрочно), `clear()` (файл+записи, и no-op на пустой директории) |
 | `FallbackTranscriptionServiceTests.swift` | 6 | Timeout → local fallback с `usedOfflineFallback=true`; быстрый primary → cloud-результат без fallback; non-offline ошибка НЕ вызывает silent fallback; enabled-тумблер с `nil` fallback; отмена родительской задачи; legacy-поведение при выключенном тумблере |
@@ -938,7 +955,7 @@ WhisperHot обрабатывает потенциально чувствите�
 | F020 | Провайдеры STT (multipart, HTTP-ошибки, размерные лимиты) untested | Да — ни один из 6 файлов не покрывает `Providers/` |
 | F021 | Шесть guard-ветвей `PasteService` untested | Да — нет `PasteServiceTests.swift` |
 | F026 | Нет watchdog/таймаута для зависшего `whisper.cpp`/`llama-cli` subprocess | Да — `LocalWhisperProvider`/`LocalLLMProcessor` не изменились в этой части |
-| F022 (историческая формулировка «untested») | Замены слов | **Устарело** — `WordReplacementTests.swift` (12 тестов) существует и покрывает это |
+| F022 (историческая формулировка «untested») | Замены слов | **Устарело** — `WordReplacementTests.swift` (16 тестов) существует и покрывает это |
 | F018/F019 (историческая формулировка) | История/Keychain untested | **Устарело** — `HistoryStoreTests.swift` (10) и `KeychainTests.swift` (11) существуют |
 
 ---
@@ -955,7 +972,7 @@ WhisperHot обрабатывает потенциально чувствите�
 | §3.4 Офлайн-режим и fallback | SR-LLM-007; SR-PERF-004; SR-STT-008,009 | AC-4.1–AC-4.5 | Частично: `FallbackTranscriptionServiceTests.swift` (6 тестов) покрывает race-логику `FallbackTranscriptionService` на моках (`DelayedMockTranscriptionService`/`FailingMockTranscriptionService`) — timeout race, non-offline ошибка на `TranscriptionError.invalidResponse`, guard'ы тумблера; тесты **не создают** `LocalWhisperProvider`, **не вызывают** `TranscriptionCoordinator` и **не подают** `URLError.notConnectedToInternet` — реальный local-provider путь (SR-STT-008,009) не упражняется |
 | §3.5 Пост-обработка LLM и пресеты | SR-LLM-001–012; SR-UI-012; SR-PERF-003,006 | AC-5.1–AC-5.5 | Не покрыто автотестами (нет тестов `LLMPostProcessor`/`LocalLLMProcessor`/`PostProcessingPreset`); проверено вручную |
 | §3.6 Контекстный роутинг | SR-CTX-001–007; SR-LLM-012 | AC-6.1–AC-6.4 | Частично: `ContextRouterTests.swift` (15 тестов) — но производственный `ContextRouter.resolve` вызывается только в 3 из 15, все три раза с `target: nil`, и один из трёх (`testSlackMatchesCasual`) отбрасывает результат через `_ =`; 12 тестов идут через локальный helper `resolveByBundleID`, переимплементирующий matching-логику; title-based AX-запрос (SR-CTX-004) не упражняется вообще, только модельные поля `ContextRule` (см. §12.1) |
-| §3.7 Технический словарь и замены слов | SR-STT-011–014 | AC-7.1–AC-7.4 | Частично: `WordReplacementTests.swift` (12 тестов) покрывает `WordReplacement.apply`/`.applyAll`/`.defaults` напрямую на литеральных значениях — ни один тест не читает `Preferences.wordReplacements` и не проверяет JSON-декодирование/fallback на 16 встроенных правил (SR-STT-014); доставка `vocabularyHints` как STT-параметра (SR-STT-011) — не покрыта отдельным тестом |
+| §3.7 Технический словарь и замены слов | SR-STT-011–014 | AC-7.1–AC-7.4 | Частично: `WordReplacementTests.swift` (16 тестов) покрывает `WordReplacement.apply`/`.applyAll`/`.defaults` напрямую на литеральных значениях — ни один тест не читает `Preferences.wordReplacements` и не проверяет JSON-декодирование/fallback на 18 встроенных правил (SR-STT-014); доставка `vocabularyHints` как STT-параметра (SR-STT-011) — не покрыта отдельным тестом |
 | §3.8 Вставка текста | SR-PASTE-001–009; SR-UI-006 | AC-8.1–AC-8.5 | Не покрыто автотестами (F021, нет `PasteServiceTests.swift`); проверено вручную |
 | §3.9 Индикатор записи | SR-UI-001–006,011; SR-PERF-008 | AC-9.1–AC-9.4 | Не покрыто автотестами (SwiftUI view, нет тестового таргета для UI); проверено визуально вручную |
 | §3.10 История транскриптов | SR-HIST-001–009; SR-SEC-006 | AC-10.1–AC-10.5 | Частично: `HistoryStoreTests.swift` (10 тестов) + `KeychainTests.swift` (11 тестов, слой ключа шифрования) покрывают round-trip/orphan/prune/clear на уровне `HistoryStore`; ни один тест не исполняет gate `Preferences.historyEnabled` (он живёт в `MenuBarController`, вне тестового таргета), и `testClearRemovesFileAndRecords` не проверяет, что Keychain-ключ шифрования переживает `clear()` (SR-HIST-007) |

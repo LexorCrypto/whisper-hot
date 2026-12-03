@@ -6,13 +6,13 @@ import VersionSync from "@/components/VersionSync";
 export const metadata: Metadata = {
   title: "WhisperHot — голос в текст под курсором для macOS",
   description:
-    "Локальное macOS-приложение для speech-to-text. Нажми \u2325\u23185, говори — транскрипт сам появляется у курсора. Мульти-провайдер, офлайн whisper.cpp, LLM-обработка. Рекомендуем Groq — бесплатно и отлично работает.",
+    "Диктовка для macOS на Apple Silicon. WhisperHot распознаёт речь на Mac, при желании правит текст локальной моделью и вставляет его у курсора.",
   keywords: [
     "WhisperHot",
     "speech to text",
     "macOS",
     "транскрибация",
-    "Groq",
+    "офлайн-распознавание",
     "whisper.cpp",
     "диктовка",
   ],
@@ -20,7 +20,7 @@ export const metadata: Metadata = {
   openGraph: {
     title: "WhisperHot — голос в текст под курсором для macOS",
     description:
-      "Нажми \u2325\u23185, говори — текст сам появляется у курсора. Рекомендуем Groq: бесплатно и отлично работает.",
+      "Нажми ⌥⌘5 и надиктуй фразу. Локальный Whisper распознает голос на твоём Mac и вставит текст у курсора.",
     type: "website",
   },
 };

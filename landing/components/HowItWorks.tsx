@@ -34,7 +34,7 @@ export default function HowItWorks() {
         <Reveal>
           <p className="eyebrow">Как это работает</p>
           <h2 className="mt-3 max-w-2xl text-4xl font-semibold tracking-tight md:text-5xl">
-            Три нажатия — и готово
+            Как надиктовать фразу
           </h2>
           <p className="mt-4 max-w-xl text-lg text-fg-dim">
             От нажатия хоткея до вставленного текста — один и тот же путь

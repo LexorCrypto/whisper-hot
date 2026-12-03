@@ -3,10 +3,7 @@ import ServiceManagement
 import SwiftUI
 
 extension Notification.Name {
-    /// Posted by SettingsWindowController every time the window is shown, so
-    /// the SwiftUI view can re-read Keychain state that may have changed
-    /// since the view was first constructed (the hosting view is built once
-    /// and reused across open/close cycles).
+    /// Refresh reused settings content when its window reopens.
     static let whisperHotSettingsWillShow = Notification.Name("WhisperHot.settingsWillShow")
     /// Posted after WhisperHot saves or deletes one of its Keychain entries
     /// so readiness UI can refresh without polling secrets.
@@ -26,7 +23,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .recording: return L10n.recording
-        case .providers: return L10n.providers
+        case .providers: return L10n.speechModel
         case .postProcessing: return L10n.postProcessing
         case .hotkey: return L10n.hotkey
         case .historyPrivacy: return L10n.historyPrivacy
@@ -37,7 +34,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .recording: return "mic.fill"
-        case .providers: return "key.fill"
+        case .providers: return "waveform"
         case .postProcessing: return "wand.and.stars"
         case .hotkey: return "keyboard"
         case .historyPrivacy: return "lock.shield"
@@ -49,10 +46,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 struct SettingsView: View {
     private let embeddedSection: SettingsSection?
 
-    @AppStorage(Preferences.Key.provider) private var provider: TranscriptionProvider = .openai
-    @AppStorage(Preferences.Key.modelOpenAI) private var modelOpenAI: String = Preferences.Defaults.modelOpenAI
-    @AppStorage(Preferences.Key.modelOpenRouter) private var modelOpenRouter: String = Preferences.Defaults.modelOpenRouter
-    @AppStorage(Preferences.Key.modelGroq) private var modelGroq: String = Preferences.Defaults.modelGroq
     @AppStorage(Preferences.Key.localWhisperBinaryPath) private var localBinaryPath: String = ""
     @AppStorage(Preferences.Key.localWhisperModelPath) private var localModelPath: String = ""
     @AppStorage(Preferences.Key.language) private var language: TranscriptionLanguage = .auto
@@ -62,7 +55,6 @@ struct SettingsView: View {
     @AppStorage(Preferences.Key.postProcessingEnabled) private var postProcessingEnabled: Bool = Preferences.Defaults.postProcessingEnabled
     @AppStorage(Preferences.Key.postProcessingPreset) private var postProcessingPreset: PostProcessingPreset = .cleanup
     @AppStorage(Preferences.Key.postProcessingCustomPrompt) private var postProcessingCustomPrompt: String = ""
-    @AppStorage(Preferences.Key.postProcessingModel) private var postProcessingModel: String = Preferences.Defaults.postProcessingModel
     @AppStorage(Preferences.Key.historyEnabled) private var historyEnabled: Bool = Preferences.Defaults.historyEnabled
     @AppStorage(Preferences.Key.historyRetentionDays) private var historyRetentionDays: Int = Preferences.Defaults.historyRetentionDays
     @AppStorage(Preferences.Key.historyMaxEntries) private var historyMaxEntries: Int = Preferences.Defaults.historyMaxEntries
@@ -71,11 +63,6 @@ struct SettingsView: View {
     @AppStorage(Preferences.Key.hotkeyKeyCode) private var hotkeyKeyCode: Int = Preferences.Defaults.hotkeyKeyCode
     @AppStorage(Preferences.Key.hotkeyModifiers) private var hotkeyModifiers: Int = Preferences.Defaults.hotkeyModifiers
     @AppStorage(Preferences.Key.contextRoutingEnabled) private var contextRoutingEnabled: Bool = Preferences.Defaults.contextRoutingEnabled
-    @AppStorage(Preferences.Key.postProcessingProvider) private var ppProvider: PostProcessingProvider = .openRouter
-    @AppStorage(Preferences.Key.postProcessingModelOpenAI) private var ppModelOpenAI: String = Preferences.Defaults.postProcessingModelOpenAI
-    @AppStorage(Preferences.Key.postProcessingModelGroq) private var ppModelGroq: String = Preferences.Defaults.postProcessingModelGroq
-    @AppStorage(Preferences.Key.customEndpointURL) private var customEndpointURL: String = Preferences.Defaults.customEndpointURL
-    @AppStorage(Preferences.Key.customEndpointModel) private var customEndpointModel: String = Preferences.Defaults.customEndpointModel
     @AppStorage(Preferences.Key.localLLMBinaryPath) private var localLLMBinaryPath: String = ""
     @AppStorage(Preferences.Key.localLLMModelPath) private var localLLMModelPath: String = ""
     @AppStorage(Preferences.Key.appLanguage) private var appLanguage: AppLanguage = .ru
@@ -87,16 +74,6 @@ struct SettingsView: View {
     /// Skip the side effect so we don't re-enter register()/unregister().
     @State private var suppressLaunchAtLoginChange: Bool = false
 
-    @State private var openAIKey: String = ""
-    @State private var openAIStatus: StatusMessage = .init(text: "", kind: .secondary)
-    @State private var openRouterKey: String = ""
-    @State private var openRouterStatus: StatusMessage = .init(text: "", kind: .secondary)
-    @State private var groqKey: String = ""
-    @State private var groqStatus: StatusMessage = .init(text: "", kind: .secondary)
-    @State private var polzaAIKey: String = ""
-    @State private var polzaAIStatus: StatusMessage = .init(text: "", kind: .secondary)
-    @State private var customEndpointKey: String = ""
-    @State private var customEndpointKeyStatus: StatusMessage = .init(text: "", kind: .secondary)
     @State private var contextRules: [ContextRule] = Preferences.contextRules
     @StateObject private var whisperInstaller = WhisperInstaller()
     @AppStorage(Preferences.Key.vocabularyHints) private var vocabularyHints: String = ""
@@ -104,26 +81,11 @@ struct SettingsView: View {
     @State private var showManualWhisperPaths = !Preferences.localWhisperBinaryPath.isEmpty || !Preferences.localWhisperModelPath.isEmpty
     @StateObject private var updateChecker = UpdateChecker()
 
-    private struct StatusMessage {
-        enum Kind { case primary, secondary, success, error }
-        let text: String
-        let kind: Kind
-
-        var color: Color {
-            switch kind {
-            case .primary: return .primary
-            case .secondary: return .secondary
-            case .success: return .green
-            case .error: return .red
-            }
-        }
-    }
-
     @State private var selectedSection: SettingsSection = .recording
 
     init(embeddedSection: SettingsSection? = nil) {
         self.embeddedSection = embeddedSection
-        _selectedSection = State(initialValue: embeddedSection ?? .recording)
+        _selectedSection = State(initialValue: embeddedSection ?? (Preferences.isLocalWhisperReady ? .recording : .providers))
     }
 
     // MARK: - Body
@@ -158,13 +120,12 @@ struct SettingsView: View {
             }
         }
         .onAppear {
-            normalizeStorageValues()
-            reloadKeys()
+            contextRules = Preferences.contextRules
             refreshLaunchAtLoginState()
         }
         .onReceive(NotificationCenter.default.publisher(for: .whisperHotSettingsWillShow)) { _ in
-            normalizeStorageValues()
-            reloadKeys()
+            if embeddedSection == nil, !Preferences.isLocalWhisperReady { selectedSection = .providers }
+            contextRules = Preferences.contextRules
             refreshLaunchAtLoginState()
         }
     }
@@ -319,106 +280,27 @@ struct SettingsView: View {
 
     private var providersTab: some View {
         Form {
-            Section(L10n.sectionCloudProvider) {
-                Picker(L10n.provider, selection: $provider) {
-                    // Show cloud providers only; local whisper has its own section below
-                    ForEach(TranscriptionProvider.allCases.filter { $0 != .localWhisper }) { p in
-                        Text(p.displayName).tag(p)
-                    }
-                }
-                Text(L10n.providerDescription(for: provider))
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-
-            switch provider {
-            case .openai:
-                apiKeyAndModelSection(
-                    title: "OpenAI",
-                    account: .openAI,
-                    binding: $openAIKey,
-                    status: $openAIStatus,
-                    placeholder: "sk-..."
-                )
-            case .openRouter:
-                apiKeyAndModelSection(
-                    title: "OpenRouter",
-                    account: .openRouter,
-                    binding: $openRouterKey,
-                    status: $openRouterStatus,
-                    placeholder: "sk-or-..."
-                )
-            case .groq:
-                apiKeyAndModelSection(
-                    title: "Groq",
-                    account: .groq,
-                    binding: $groqKey,
-                    status: $groqStatus,
-                    placeholder: "gsk_..."
-                )
-            case .polzaAI:
-                Section("Polza.ai API Key") {
-                    apiKeyControls(
-                        account: .polzaAI,
-                        binding: $polzaAIKey,
-                        status: $polzaAIStatus,
-                        placeholder: "plz_..."
-                    )
-                }
-                Section("Polza.ai Model") {
-                    modelPicker
-                }
-            case .localWhisper:
-                EmptyView() // handled in the permanent section below
-            }
-
-            // Always-visible local whisper section at the bottom
             localWhisperSection
         }
         .formStyle(.grouped)
     }
 
-    @ViewBuilder
-    private func apiKeyAndModelSection(
-        title: String,
-        account: Keychain.Account,
-        binding: Binding<String>,
-        status: Binding<StatusMessage>,
-        placeholder: String
-    ) -> some View {
-        Section("\(title) API Key") {
-            apiKeyControls(
-                account: account,
-                binding: binding,
-                status: status,
-                placeholder: placeholder
-            )
-        }
-        Section("\(title) Model") {
-            modelPicker
-        }
-    }
-
     private var localWhisperSection: some View {
-        Section("Local whisper.cpp") {
-            // Toggle to use local whisper as the active provider
-            Toggle(
-                L10n.useLocalTranscription,
-                isOn: Binding(
-                    get: { provider == .localWhisper },
-                    set: { newValue in provider = newValue ? .localWhisper : .openai }
-                )
-            )
-
+        Section("Whisper (whisper.cpp)") {
+            Text(L10n.localProcessingPrivacy)
+                .font(.caption)
+                .foregroundColor(.secondary)
             // Status + one-click install
             HStack {
                 switch whisperInstaller.status {
-                case .installed:
-                    Label(L10n.installerInstalled, systemImage: "checkmark.circle.fill")
-                        .foregroundColor(.green)
-                case .notInstalled:
-                    Label(L10n.installerNotInstalled, systemImage: "xmark.circle")
-                        .foregroundColor(.secondary)
+                case .installed, .notInstalled:
+                    if Preferences.isLocalWhisperReady {
+                        Label(L10n.mainLocalReady, systemImage: "checkmark.circle.fill")
+                            .foregroundColor(.green)
+                    } else {
+                        Label(L10n.mainLocalNotReady, systemImage: "exclamationmark.circle")
+                            .foregroundColor(.secondary)
+                    }
                 case .installing(let step):
                     ProgressView()
                         .controlSize(.small)
@@ -438,16 +320,16 @@ struct SettingsView: View {
                 }
                 Spacer()
                 switch whisperInstaller.status {
-                case .notInstalled, .failed:
-                    Button(L10n.installerInstall) {
-                        Task { await whisperInstaller.install() }
+                case .notInstalled, .installed, .failed:
+                    if !Preferences.isLocalWhisperReady {
+                        Button(L10n.installerInstall) {
+                            Task { await whisperInstaller.install() }
+                        }
                     }
                 case .installing, .downloading:
                     Button(L10n.installerCancel) {
                         whisperInstaller.cancel()
                     }
-                case .installed:
-                    EmptyView()
                 }
             }
 
@@ -501,16 +383,20 @@ struct SettingsView: View {
                     .foregroundColor(.secondary)
             }
 
-            Section(L10n.providers) {
-                Picker(L10n.ppProvider, selection: $ppProvider) {
-                    ForEach(PostProcessingProvider.allCases) { p in
-                        Text(p.displayName).tag(p)
-                    }
+            if postProcessingEnabled {
+                Section("llama.cpp") {
+                    TextField(L10n.llamaCliPath,
+                              text: $localLLMBinaryPath,
+                              prompt: Text("/opt/homebrew/bin/llama-cli"))
+                        .textFieldStyle(.roundedBorder)
+                    TextField(L10n.ggufModelPath,
+                              text: $localLLMModelPath,
+                              prompt: Text("~/models/llama-3.1-8b-q4.gguf"))
+                        .textFieldStyle(.roundedBorder)
+                    Text(L10n.localLLMHelp)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
-                .disabled(!postProcessingEnabled)
-
-                ppModelSection
-                    .disabled(!postProcessingEnabled)
             }
 
             Section(L10n.preset) {
@@ -605,72 +491,6 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-    }
-
-    @ViewBuilder
-    private var ppModelSection: some View {
-        switch ppProvider {
-        case .openRouter:
-            TextField("OpenRouter model", text: $postProcessingModel, prompt: Text("openai/gpt-4o-mini"))
-                .textFieldStyle(.roundedBorder)
-            Text("Any chat model from the OpenRouter catalog. Uses your OpenRouter key from the Providers tab.")
-                .font(.caption)
-                .foregroundColor(.secondary)
-        case .openAI:
-            TextField("OpenAI model", text: $ppModelOpenAI, prompt: Text("gpt-4o-mini"))
-                .textFieldStyle(.roundedBorder)
-            Text("Uses your OpenAI key from the Providers tab.")
-                .font(.caption)
-                .foregroundColor(.secondary)
-        case .groq:
-            TextField("Groq model", text: $ppModelGroq, prompt: Text("llama-3.1-8b-instant"))
-                .textFieldStyle(.roundedBorder)
-            Text("Groq chat completions model. Uses your Groq key from the Providers tab.")
-                .font(.caption)
-                .foregroundColor(.secondary)
-        case .polzaAI:
-            TextField("Polza.ai model", text: $postProcessingModel, prompt: Text("openai/gpt-4o-mini"))
-                .textFieldStyle(.roundedBorder)
-            Text("Любая chat-модель из каталога Polza.ai. Использует ключ Polza.ai из таба Providers.")
-                .font(.caption)
-                .foregroundColor(.secondary)
-        case .localLLM:
-            TextField(L10n.llamaCliPath,
-                      text: $localLLMBinaryPath,
-                      prompt: Text("/opt/homebrew/bin/llama-cli"))
-                .textFieldStyle(.roundedBorder)
-            TextField(L10n.ggufModelPath,
-                      text: $localLLMModelPath,
-                      prompt: Text("~/models/llama-3.1-8b-q4.gguf"))
-                .textFieldStyle(.roundedBorder)
-            Text(L10n.localLLMHelp)
-                .font(.caption)
-                .foregroundColor(.secondary)
-        case .custom:
-            TextField("Endpoint URL", text: $customEndpointURL, prompt: Text("https://api.polza.ai/v1/chat/completions"))
-                .textFieldStyle(.roundedBorder)
-            if !customEndpointURL.isEmpty, PostProcessingProvider.custom.endpoint == nil {
-                Label(L10n.invalidHttpsURL, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundColor(.red)
-            }
-            TextField("Model name", text: $customEndpointModel, prompt: Text("gpt-4o-mini"))
-                .textFieldStyle(.roundedBorder)
-            if customEndpointModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Label("Model name is required", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundColor(.orange)
-            }
-            apiKeyControls(
-                account: .customEndpoint,
-                binding: $customEndpointKey,
-                status: $customEndpointKeyStatus,
-                placeholder: "API key"
-            )
-            Text("Any OpenAI-compatible /chat/completions endpoint (e.g. Polza.ai, Together.ai).")
-                .font(.caption)
-                .foregroundColor(.secondary)
-        }
     }
 
     // MARK: - Tab: Hotkey
@@ -780,9 +600,9 @@ struct SettingsView: View {
             Section(L10n.privacyNotes) {
                 VStack(alignment: .leading, spacing: 6) {
                     Label {
-                        Text(L10n.privacyCloud)
+                        Text(L10n.localProcessingPrivacy)
                     } icon: {
-                        Image(systemName: "cloud.fill")
+                        Image(systemName: "desktopcomputer")
                             .foregroundColor(.secondary)
                     }
                     Label {
@@ -865,86 +685,7 @@ struct SettingsView: View {
         .formStyle(.grouped)
     }
 
-    // MARK: - Subviews
-
-    @ViewBuilder
-    private var modelPicker: some View {
-        switch provider {
-        case .openai:
-            Picker("Model", selection: $modelOpenAI) {
-                ForEach(Preferences.availableOpenAIModels) { m in
-                    Text(m.displayName).tag(m.id)
-                }
-            }
-        case .openRouter:
-            Picker("Model", selection: $modelOpenRouter) {
-                ForEach(Preferences.availableOpenRouterModels) { m in
-                    Text(m.displayName).tag(m.id)
-                }
-            }
-        case .groq:
-            Picker("Model", selection: $modelGroq) {
-                ForEach(Preferences.availableGroqModels) { m in
-                    Text(m.displayName).tag(m.id)
-                }
-            }
-        case .polzaAI:
-            Picker("Model", selection: $modelOpenAI) {
-                ForEach(Preferences.availableOpenAIModels) { m in
-                    Text(m.displayName).tag(m.id)
-                }
-            }
-        case .localWhisper:
-            LabeledContent("Model") {
-                Text(localModelPath.isEmpty ? "not set" : URL(fileURLWithPath: localModelPath).lastPathComponent)
-                    .font(.caption)
-                    .foregroundColor(localModelPath.isEmpty ? .red : .secondary)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func apiKeyControls(
-        account: Keychain.Account,
-        binding: Binding<String>,
-        status: Binding<StatusMessage>,
-        placeholder: String
-    ) -> some View {
-        SecureField(L10n.apiKey, text: binding, prompt: Text(placeholder))
-            .textFieldStyle(.roundedBorder)
-        HStack(spacing: 8) {
-            Button(L10n.save) {
-                let trimmed = binding.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else {
-                    status.wrappedValue = StatusMessage(text: L10n.keyIsEmpty, kind: .error)
-                    return
-                }
-                do {
-                    try Keychain.save(apiKey: trimmed, account: account)
-                    status.wrappedValue = StatusMessage(text: L10n.savedToKeychain, kind: .success)
-                } catch {
-                    status.wrappedValue = StatusMessage(text: "Save failed: \(error.localizedDescription)", kind: .error)
-                }
-            }
-            Button(L10n.delete) {
-                do {
-                    try Keychain.delete(account: account)
-                    binding.wrappedValue = ""
-                    status.wrappedValue = StatusMessage(text: L10n.deletedFromKeychain, kind: .success)
-                } catch {
-                    status.wrappedValue = StatusMessage(text: "Delete failed: \(error.localizedDescription)", kind: .error)
-                }
-            }
-            Spacer()
-            Text(status.wrappedValue.text)
-                .font(.caption)
-                .foregroundColor(status.wrappedValue.color)
-        }
-    }
-
     // MARK: - Helpers
-
-    // providerDescription replaced by L10n.providerDescription(for:)
 
     private func pathDisplay(_ path: String) -> String {
         path.isEmpty ? "not set" : path
@@ -957,40 +698,6 @@ struct SettingsView: View {
             launchAtLoginEnabled = actual
         }
         launchAtLoginStatus = LaunchAtLoginController.statusDescription
-    }
-
-    private func normalizeStorageValues() {
-        if !Preferences.availableOpenAIModelIDs.contains(modelOpenAI) {
-            modelOpenAI = Preferences.Defaults.modelOpenAI
-        }
-        if !Preferences.availableOpenRouterModelIDs.contains(modelOpenRouter) {
-            modelOpenRouter = Preferences.Defaults.modelOpenRouter
-        }
-        if !Preferences.availableGroqModelIDs.contains(modelGroq) {
-            modelGroq = Preferences.Defaults.modelGroq
-        }
-    }
-
-    // MARK: - Keychain reload
-
-    private func reloadKeys() {
-        (openAIKey, openAIStatus) = loadKey(account: .openAI)
-        (openRouterKey, openRouterStatus) = loadKey(account: .openRouter)
-        (groqKey, groqStatus) = loadKey(account: .groq)
-        (polzaAIKey, polzaAIStatus) = loadKey(account: .polzaAI)
-        (customEndpointKey, customEndpointKeyStatus) = loadKey(account: .customEndpoint)
-        contextRules = Preferences.contextRules
-    }
-
-    private func loadKey(account: Keychain.Account) -> (String, StatusMessage) {
-        do {
-            let key = try Keychain.readAPIKey(account: account)
-            return (key, StatusMessage(text: L10n.loadedFromKeychain, kind: .secondary))
-        } catch Keychain.KeychainError.itemNotFound {
-            return ("", StatusMessage(text: L10n.noKeySaved, kind: .secondary))
-        } catch {
-            return ("", StatusMessage(text: "Load failed: \(error.localizedDescription)", kind: .error))
-        }
     }
 
     // MARK: - File pickers

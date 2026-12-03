@@ -25,6 +25,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             buildWindow()
         }
 
+        model?.setPreviousApplication(previousApp)
+        model?.refresh()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }
@@ -55,6 +57,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         newWindow.isReleasedWhenClosed = false
         newWindow.contentView = hostingView
         newWindow.center()
+        newWindow.setFrameAutosaveName("WhisperHotDashboard")
         newWindow.delegate = self
         self.window = newWindow
     }
@@ -94,9 +97,9 @@ final class MainWindowModel: ObservableObject {
     @Published private(set) var microphoneState: PermissionsCoordinator.PermissionState
     @Published private(set) var accessibilityGranted: Bool
     @Published private(set) var inputMonitoringState: PermissionsCoordinator.PermissionState
-    @Published private(set) var providerSetupStatus: ProviderSetupStatus
 
     let historyStore: HistoryStore
+    @Published private var previousApplication: NSRunningApplication?
     private weak var menuBarController: MenuBarController?
     private let permissions: PermissionsCoordinator
     private let startOrStopRecordingHandler: (Bool) -> Void
@@ -115,18 +118,31 @@ final class MainWindowModel: ObservableObject {
         self.microphoneState = permissions.microphoneState()
         self.accessibilityGranted = permissions.accessibilityGranted()
         self.inputMonitoringState = permissions.inputMonitoringState()
-        self.providerSetupStatus = Self.readProviderSetupStatus(checksKeychain: false)
-    }
-
-    var allRequiredPermissionsReady: Bool {
-        microphoneState == .granted && accessibilityGranted
     }
 
     var firstRecordingReady: Bool {
-        allRequiredPermissionsReady && providerSetupStatus.isReady
+        microphoneState == .granted && snapshot.localWhisperReady
     }
 
-    func refresh(includeProviderSetup: Bool = false) {
+    func setPreviousApplication(_ app: NSRunningApplication?) {
+        previousApplication = app
+    }
+
+    var destinationLabel: String {
+        if let destination = snapshot.recordingDestination { return destination }
+        guard snapshot.autoPasteEnabled, accessibilityGranted,
+              let app = previousApplication, !app.isTerminated, let name = app.localizedName else {
+            return L10n.indicatorClipboardTarget
+        }
+        return L10n.targetIfFocused(name)
+    }
+
+    func retryLastRecording() {
+        menuBarController?.retryLastRecordingFromInterface()
+        refresh()
+    }
+
+    func refresh() {
         if let menuBarController {
             let next = menuBarController.interfaceSnapshot()
             if next != snapshot {
@@ -148,35 +164,16 @@ final class MainWindowModel: ObservableObject {
         if nextInputMonitoring != inputMonitoringState {
             inputMonitoringState = nextInputMonitoring
         }
-
-        if includeProviderSetup {
-            let nextProviderSetup = Self.readProviderSetupStatus(checksKeychain: false)
-            if nextProviderSetup != providerSetupStatus {
-                providerSetupStatus = nextProviderSetup
-            }
-        }
     }
 
     func startOrStopRecording(wantsRawOutput: Bool = false) {
         startOrStopRecordingHandler(wantsRawOutput)
     }
 
-    func openSettingsWindow() {
-        menuBarController?.openSettingsFromInterface()
-    }
-
-    func openHistoryWindow() {
-        menuBarController?.openHistoryFromInterface()
-    }
-
-    func openPermissionsWindow() {
-        menuBarController?.openOnboardingFromInterface()
-    }
-
     func requestMicrophoneAccess() {
         Task { @MainActor in
             _ = await permissions.requestMicrophone()
-            refresh(includeProviderSetup: true)
+            refresh()
         }
     }
 
@@ -187,13 +184,13 @@ final class MainWindowModel: ObservableObject {
     func openAccessibilitySettings() {
         permissions.promptAccessibility()
         permissions.openAccessibilitySettings()
-        refresh(includeProviderSetup: false)
+        refresh()
     }
 
     func openInputMonitoringSettings() {
         _ = permissions.requestInputMonitoring()
         permissions.openInputMonitoringSettings()
-        refresh(includeProviderSetup: false)
+        refresh()
     }
 
     struct ProviderSetupStatus: Equatable {
@@ -203,78 +200,19 @@ final class MainWindowModel: ObservableObject {
         let isReady: Bool
     }
 
-    private static func readProviderSetupStatus(checksKeychain: Bool) -> ProviderSetupStatus {
-        let provider = Preferences.provider
-
-        if provider == .localWhisper {
-            if Preferences.isLocalWhisperReady {
-                return ProviderSetupStatus(
-                    title: L10n.mainProviderReady(provider.shortName),
-                    detail: L10n.mainLocalProviderReady(Preferences.currentModel),
-                    systemImage: "externaldrive.badge.checkmark",
-                    isReady: true
-                )
-            }
-
-            return ProviderSetupStatus(
-                title: L10n.mainProviderNeedsSetup(provider.shortName),
-                detail: L10n.mainLocalProviderMissingDetail,
-                systemImage: "externaldrive.badge.exclamationmark",
-                isReady: false
-            )
+    var providerSetupStatus: ProviderSetupStatus {
+        if snapshot.localWhisperReady {
+            return ProviderSetupStatus(title: L10n.mainLocalReady,
+                                       detail: snapshot.providerModel,
+                                       systemImage: "checkmark.circle.fill",
+                                       isReady: true)
         }
-
-        guard let account = provider.keychainAccount else {
-            return ProviderSetupStatus(
-                title: L10n.mainProviderReady(provider.shortName),
-                detail: L10n.mainProviderNoKeyRequired,
-                systemImage: "checkmark.seal.fill",
-                isReady: true
-            )
-        }
-
-        guard checksKeychain else {
-            return ProviderSetupStatus(
-                title: L10n.mainProviderNotChecked(provider.shortName),
-                detail: L10n.mainProviderKeyCheckDeferred,
-                systemImage: "key.fill",
-                isReady: true
-            )
-        }
-
-        do {
-            let key = try Keychain.readAPIKey(account: account).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !key.isEmpty else {
-                return ProviderSetupStatus(
-                    title: L10n.mainProviderNeedsAPIKey(provider.shortName),
-                    detail: L10n.mainProviderMissingKeyDetail(provider.shortName),
-                    systemImage: "key.slash",
-                    isReady: false
-                )
-            }
-
-            return ProviderSetupStatus(
-                title: L10n.mainProviderReady(provider.shortName),
-                detail: L10n.mainProviderKeySavedDetail(provider.shortName),
-                systemImage: "key.fill",
-                isReady: true
-            )
-        } catch Keychain.KeychainError.itemNotFound {
-            return ProviderSetupStatus(
-                title: L10n.mainProviderNeedsAPIKey(provider.shortName),
-                detail: L10n.mainProviderMissingKeyDetail(provider.shortName),
-                systemImage: "key.slash",
-                isReady: false
-            )
-        } catch {
-            return ProviderSetupStatus(
-                title: L10n.mainProviderCheckFailed(provider.shortName),
-                detail: error.localizedDescription,
-                systemImage: "exclamationmark.triangle.fill",
-                isReady: false
-            )
-        }
+        return ProviderSetupStatus(title: L10n.mainLocalNotReady,
+                                   detail: L10n.mainLocalProviderMissingDetail,
+                                   systemImage: "exclamationmark.circle",
+                                   isReady: false)
     }
+
 }
 
 private struct MainWindowView: View {
@@ -311,16 +249,13 @@ private struct MainWindowView: View {
         } detail: {
             detailView
         }
-        .frame(minWidth: 860, idealWidth: 960, minHeight: 600, idealHeight: 680)
-        .onAppear { model.refresh(includeProviderSetup: false) }
+        .frame(minWidth: 700, idealWidth: 960, minHeight: 480, idealHeight: 680)
+        .onAppear { model.refresh() }
         .onReceive(Timer.publish(every: 0.75, on: .main, in: .common).autoconnect()) { _ in
-            model.refresh(includeProviderSetup: false)
+            model.refresh()
         }
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
-            model.refresh(includeProviderSetup: false)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .whisperHotKeychainDidChange)) { _ in
-            model.refresh(includeProviderSetup: false)
+            model.refresh()
         }
     }
 
@@ -347,10 +282,12 @@ private struct MainWindowView: View {
         case .transcriptHistory:
             TranscriptHistoryView(store: model.historyStore)
         case .setup:
-            SetupView(
-                model: model,
-                openProviders: { selectedSection = .providers }
-            )
+            ScrollView {
+                SetupView(
+                    model: model,
+                    openProviders: { selectedSection = .providers }
+                )
+            }
         }
     }
 
@@ -379,7 +316,7 @@ private enum MainSection: String, Identifiable {
         switch self {
         case .dashboard: return L10n.mainDashboard
         case .recording: return L10n.recording
-        case .providers: return L10n.providers
+        case .providers: return L10n.speechModel
         case .postProcessing: return L10n.postProcessing
         case .hotkey: return L10n.hotkey
         case .historyPrivacy: return L10n.mainPrivacySettings
@@ -408,99 +345,101 @@ private struct DashboardView: View {
     @ObservedObject var model: MainWindowModel
     let navigateTo: (MainSection) -> Void
 
+    private var needsModel: Bool { !model.snapshot.localWhisperReady }
+    private var needsMic: Bool { model.microphoneState != .granted }
+
+    private var heading: String {
+        switch model.snapshot.mode {
+        case .recording: return L10n.mainStatusRecording
+        case .transcribing: return L10n.mainStatusTranscribing
+        case .idle:
+            if needsModel { return L10n.mainLocalNotReady }
+            return needsMic ? L10n.microphoneNeeded : L10n.mainStatusReady
+        }
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(alignment: .center, spacing: 16) {
-                    StatusBadge(snapshot: model.snapshot)
-                    Spacer()
-                    Button(
-                        model.snapshot.primaryActionTitle,
-                        systemImage: model.snapshot.primaryActionIcon
-                    ) {
-                        model.startOrStopRecording()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .accessibilityLabel(model.snapshot.primaryActionTitle)
-                    .disabled(model.snapshot.mode == .transcribing)
-                }
-
-                Divider()
-
+            VStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 10) {
-                    SectionHeader(title: L10n.mainCurrentRoute, systemImage: "point.topleft.down.curvedto.point.bottomright.up")
-                    InfoRow(title: L10n.provider, value: model.snapshot.providerName)
-                    InfoRow(title: L10n.model, value: model.snapshot.providerModel)
-                    InfoRow(title: L10n.shortcut, value: model.snapshot.hotkeyLabel)
+                    Label(L10n.onDeviceOnly, systemImage: "lock.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Text(heading)
+                        .font(.largeTitle.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    if model.snapshot.mode == .idle {
+                        if needsModel {
+                            Text(L10n.mainLocalProviderMissingDetail).foregroundStyle(.secondary)
+                        } else if needsMic {
+                            Text(L10n.microphonePurpose).foregroundStyle(.secondary)
+                        }
+                    }
                 }
+                primaryAction
 
                 Divider()
 
-                VStack(alignment: .leading, spacing: 10) {
-                    SectionHeader(title: L10n.mainWritingPipeline, systemImage: "text.badge.checkmark")
-                    FeatureRow(
-                        title: model.snapshot.postProcessingEnabled ? L10n.mainPostProcessingOn : L10n.mainPostProcessingOff,
-                        detail: "\(model.snapshot.postProcessingProviderName) · \(model.snapshot.postProcessingPresetName)",
-                        isOn: model.snapshot.postProcessingEnabled
-                    )
-                    FeatureRow(
-                        title: model.snapshot.contextRoutingEnabled ? L10n.mainContextRoutingOn : L10n.mainContextRoutingOff,
-                        detail: L10n.postProcessing,
-                        isOn: model.snapshot.contextRoutingEnabled
-                    )
-                    FeatureRow(
-                        title: model.snapshot.historyEnabled ? L10n.mainHistoryOn : L10n.mainHistoryOff,
-                        detail: L10n.historyPrivacy,
-                        isOn: model.snapshot.historyEnabled
-                    )
-                    FeatureRow(
-                        title: model.snapshot.autoPasteEnabled ? L10n.mainAutoPasteOn : L10n.mainAutoPasteOff,
-                        detail: L10n.afterTranscription,
-                        isOn: model.snapshot.autoPasteEnabled
-                    )
+                VStack(alignment: .leading, spacing: 14) {
+                    LabeledContent(L10n.speechModel, value: needsModel ? L10n.modelNotConfigured : model.snapshot.providerModel)
+                    LabeledContent(L10n.shortcut, value: model.snapshot.hotkeyLabel)
+                    LabeledContent(L10n.dictationDestination, value: model.destinationLabel)
                 }
+                .font(.body)
+                .accessibilityElement(children: .contain)
 
-                Divider()
-
-                VStack(alignment: .leading, spacing: 10) {
-                    SectionHeader(title: L10n.mainLocalFallback, systemImage: "externaldrive.badge.checkmark")
-                    FeatureRow(
-                        title: model.snapshot.localWhisperReady ? L10n.mainLocalReady : L10n.mainLocalNotReady,
-                        detail: model.snapshot.autoOfflineOnTimeout ? L10n.mainAutoOfflineOn : L10n.mainAutoOfflineOff,
-                        isOn: model.snapshot.localWhisperReady
-                    )
+                if model.snapshot.lastNotice != nil || model.snapshot.canRetryLocally {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let notice = model.snapshot.lastNotice {
+                            Label {
+                                Text(notice).fixedSize(horizontal: false, vertical: true)
+                            } icon: {
+                                Image(systemName: "info.circle")
+                            }
+                        }
+                        if model.snapshot.canRetryLocally {
+                            Button(L10n.retryLocally) { model.retryLastRecording() }
+                        }
+                    }
                 }
-
-                Divider()
-
-                HStack(spacing: 10) {
-                    Button(
-                        L10n.mainConfigureProviders,
-                        systemImage: "key"
-                    ) {
-                        navigateTo(.providers)
-                    }
-                    .accessibilityLabel(L10n.mainConfigureProviders)
-                    Button(
-                        L10n.mainViewHistory,
-                        systemImage: "clock"
-                    ) {
-                        navigateTo(.transcriptHistory)
-                    }
-                    .accessibilityLabel(L10n.mainViewHistory)
-                    Button(
-                        L10n.mainOpenSetup,
-                        systemImage: "checklist"
-                    ) {
-                        navigateTo(.setup)
-                    }
-                    .accessibilityLabel(L10n.mainOpenSetup)
-                }
-                .buttonStyle(.bordered)
             }
-            .padding(24)
-            .frame(maxWidth: 760, alignment: .leading)
+            .padding(30)
+            .frame(maxWidth: 690, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .navigationTitle(L10n.mainDashboard)
+    }
+
+    @ViewBuilder
+    private var primaryAction: some View {
+        if model.snapshot.mode == .transcribing {
+            ProgressView()
+                .controlSize(.regular)
+                .accessibilityLabel(L10n.mainStatusTranscribing)
+        } else {
+            let action = primaryButton
+            Button(action.title, systemImage: action.icon, action: action.perform)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .keyboardShortcut(.defaultAction)
+        }
+    }
+
+    private var primaryButton: (title: String, icon: String, perform: () -> Void) {
+        if model.snapshot.mode == .recording {
+            return (L10n.stopRecording, "stop.fill", { model.startOrStopRecording() })
+        }
+        if needsModel {
+            return (L10n.mainConfigureProviders, "waveform", { navigateTo(.providers) })
+        }
+        switch model.microphoneState {
+        case .denied:
+            return (L10n.mainOpenSystemSettings, "mic.slash", model.openMicrophoneSettings)
+        case .notDetermined:
+            return (L10n.mainRequestAccess, "mic", model.requestMicrophoneAccess)
+        case .granted:
+            return (L10n.startRecording, "mic.fill", { model.startOrStopRecording() })
         }
     }
 }
@@ -611,86 +550,6 @@ private struct SetupStatusRow: View {
             }
         }
         .padding(.vertical, 8)
-    }
-}
-
-private struct StatusBadge: View {
-    let snapshot: MenuBarController.InterfaceSnapshot
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: snapshot.primaryActionIcon)
-                .font(.title2)
-                .foregroundColor(iconColor)
-                .frame(width: 32)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(snapshot.statusTitle)
-                    .font(.title2.weight(.semibold))
-                Text("\(snapshot.providerName) · \(snapshot.providerModel)")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-        }
-    }
-
-    private var iconColor: Color {
-        switch snapshot.mode {
-        case .idle: return .accentColor
-        case .recording: return .red
-        case .transcribing: return .orange
-        }
-    }
-}
-
-private struct SectionHeader: View {
-    let title: String
-    let systemImage: String
-
-    var body: some View {
-        Label(title, systemImage: systemImage)
-            .font(.headline)
-    }
-}
-
-private struct InfoRow: View {
-    let title: String
-    let value: String
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title)
-                .foregroundColor(.secondary)
-                .frame(width: 150, alignment: .leading)
-            Text(value)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer()
-        }
-        .font(.callout)
-    }
-}
-
-private struct FeatureRow: View {
-    let title: String
-    let detail: String
-    let isOn: Bool
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
-                .foregroundColor(isOn ? .green : .secondary)
-                .frame(width: 18)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.callout)
-                Text(detail)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-            Spacer()
-        }
     }
 }
 

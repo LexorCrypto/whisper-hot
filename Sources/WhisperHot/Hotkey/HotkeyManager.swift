@@ -31,6 +31,7 @@ final class HotkeyManager {
     /// Signals that post-processing should be skipped for this recording.
     var onRawHotkey: (() -> Void)?
 
+    private(set) var registeredCombo: Combo?
     private var hotkeyRef: EventHotKeyRef?
     private var rawHotkeyRef: EventHotKeyRef?
     private var eventHandlerRef: EventHandlerRef?
@@ -78,6 +79,7 @@ final class HotkeyManager {
             return false
         }
         self.hotkeyRef = ref
+        registeredCombo = combo
 
         // Raw output hotkey (same combo + Shift, e.g. ⌥⌘⇧5).
         // Skip if the base combo already contains Shift — the two hotkeys
@@ -109,6 +111,7 @@ final class HotkeyManager {
     /// Main-thread only.
     func unregister() {
         dispatchPrecondition(condition: .onQueue(.main))
+        registeredCombo = nil
         if let ref = hotkeyRef {
             UnregisterEventHotKey(ref)
             hotkeyRef = nil

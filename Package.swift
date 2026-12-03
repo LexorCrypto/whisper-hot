@@ -7,7 +7,14 @@ let package = Package(
     targets: [
         .target(
             name: "WhisperHotLib",
-            path: "Sources/WhisperHot"
+            path: "Sources/WhisperHot",
+            // The shipping dictation target contains only on-device engines.
+            exclude: [
+                "Transcription/Providers/OpenAICompatibleSTTProvider.swift",
+                "Transcription/Providers/OpenRouterAudioProvider.swift",
+                "PostProcessing/LLMPostProcessor.swift",
+                "Networking/HTTPClient.swift"
+            ]
         ),
         .executableTarget(
             name: "WhisperHot",

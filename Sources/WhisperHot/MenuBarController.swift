@@ -11,16 +11,16 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     struct InterfaceSnapshot: Equatable {
         let mode: InterfaceMode
-        let providerName: String
         let providerModel: String
         let hotkeyLabel: String
         let postProcessingEnabled: Bool
-        let postProcessingProviderName: String
         let postProcessingPresetName: String
         let contextRoutingEnabled: Bool
         let historyEnabled: Bool
         let localWhisperReady: Bool
-        let autoOfflineOnTimeout: Bool
+        let recordingDestination: String?
+        let lastNotice: String?
+        let canRetryLocally: Bool
         let autoPasteEnabled: Bool
 
         var statusTitle: String {
@@ -73,7 +73,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let permissionsCoordinator = PermissionsCoordinator()
     private let historyStore = HistoryStore()
     private lazy var onboardingWindowController = OnboardingWindowController(
-        permissions: permissionsCoordinator
+        permissions: permissionsCoordinator,
+        openLocalModelSetup: { [weak self] in self?.settingsWindowController.show() }
     )
     private lazy var historyWindowController = HistoryWindowController(store: historyStore)
     private lazy var indicatorController = IndicatorController(
@@ -81,18 +82,16 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     )
     var openMainWindowHandler: (() -> Void)?
 
-    /// The concrete TranscriptionService is chosen at transcription time
-    /// based on `Preferences.provider`, so switching providers in Settings
-    /// takes effect on the very next recording without any restart.
     private var recordMenuItem: NSMenuItem?
     /// Top-of-menu disabled status row. Attributed title so we can render
     /// provider + model + hotkey on two lines in a smaller gray font.
     private var headerMenuItem: NSMenuItem?
-    /// Submenu with one entry per TranscriptionProvider. We mutate
-    /// `.state` on each entry (checkmark) when the active provider
-    /// changes, so the user sees the current choice at a glance.
-    private var providerSubmenu: NSMenu?
-    private var autoOfflineOnTimeoutMenuItem: NSMenuItem?
+    private var lastNotice: String?
+    private var retryMenuItem: NSMenuItem?
+    private var deleteFailedMenuItem: NSMenuItem?
+    private var lastFailedRecording: FailedDictation?
+    private var activeRoute: DictationRoute?
+    private var preparationID: UUID?
     private var state: RecorderState = .idle {
         didSet {
             guard oldValue != state else { return }
@@ -153,11 +152,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     /// not `NotificationCenter.default`. Removing a token from the wrong
     /// center is a silent no-op.
     private var workspaceTokens: [NSObjectProtocol] = []
-
-    private enum TranscriptionOutcome: Sendable {
-        case success(TranscriptionResult)
-        case failure(String)
-    }
 
     init(showsOnboardingAutomatically: Bool = true) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -288,6 +282,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         fnRetryTimer?.invalidate()
     }
 
+    private var hotkeyLabel: String {
+        if fnKeyMonitor.isActive { return "Fn (🌐)" }
+        guard let combo = hotkeyManager.registeredCombo else { return L10n.shortcutUnavailable }
+        return HotkeyFormatter.format(keyCode: Int(combo.keyCode), modifiers: Int(combo.modifiers))
+    }
+
     /// Single source of truth for the current hotkey transport. Fn and the
     /// Carbon ⌥⌘5 combo are mutually exclusive — the Settings toggle says
     /// "Use Fn instead", so we actually swap transports at runtime.
@@ -358,19 +358,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     /// late-arriving result a no-op via the guard in
     /// `deliverTranscriptionResult`.
     ///
-    /// Known limitation: `Task.cancel()` only marks the Swift task
-    /// cancelled. `LocalWhisperProvider` and `LocalLLMProcessor` spawn
-    /// `Process` inside a checked continuation without a cancellation
-    /// handler, so an offline-fallback subprocess (or local LLM
-    /// post-processor) can outlive this handler and keep consuming CPU.
-    /// Out of scope for Step 3 — converting those to honour cancellation
-    /// belongs in a follow-up.
-    ///
-    /// `.recording` is intentionally left alone here. AVAudioEngine teardown
-    /// on the main thread (`tapGroup.wait()`, `writerQueue.sync {}`) is the
-    /// risky path Step 5 will address — this handler stays conservative and
-    /// lets the existing `AVAudioEngineConfigurationChange` observer drive
-    /// recording teardown if the device topology changes during sleep.
+    /// Incomplete recordings are abandoned on sleep. A late stop completion
+    /// is discarded using the same epoch as a late transcription result.
     private func handleWorkspaceWillSleep() {
         NSLog("WhisperHot: workspace willSleep (state=\(state), startingRec=\(isStartingRecording))")
 
@@ -388,13 +377,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             resetControllerStateToIdle()
 
         case .recording:
-            // Mid-recording sleep. Use the non-blocking reset path —
-            // `stopRecording()` waits on `tapGroup` / `writerQueue` from
-            // the main thread, which is the suspected freeze site if a
-            // tap callback got wedged during suspend. `resetAfterWake()`
-            // never waits, so this handler returns promptly even on a
-            // misbehaving engine. The orphan WAV is retained on disk
-            // (same rationale as the .transcribing branch).
             audioRecorder.resetAfterWake()
             resetControllerStateToIdle()
 
@@ -408,7 +390,14 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     /// `handleWorkspaceDidWake`. Does NOT touch the audio recorder — call
     /// `audioRecorder.resetAfterWake()` first if the recorder side also
     /// needs to be cleared.
+    private func cancelPreparation() {
+        if let id = preparationID { LocalWhisperProvider.cancelPreparation(id) }
+        preparationID = nil
+    }
+
     private func resetControllerStateToIdle() {
+        cancelPreparation()
+        activeRoute = nil
         state = .idle
         recordMenuItem?.title = L10n.startRecording
         configureButton(recording: false)
@@ -523,6 +512,18 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(errorItem)
         self.postProcessingErrorMenuItem = errorItem
 
+        let retry = NSMenuItem(title: L10n.retryLocally, action: #selector(retryLocally), keyEquivalent: "")
+        retry.target = self
+        retry.isHidden = true
+        menu.addItem(retry)
+        retryMenuItem = retry
+
+        let discard = NSMenuItem(title: L10n.deleteFailedRecording, action: #selector(deleteFailedRecording), keyEquivalent: "")
+        discard.target = self
+        discard.isHidden = true
+        menu.addItem(discard)
+        deleteFailedMenuItem = discard
+
         let errorSeparator = NSMenuItem.separator()
         errorSeparator.isHidden = true
         menu.addItem(errorSeparator)
@@ -559,42 +560,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         recordItem.target = self
         menu.addItem(recordItem)
         self.recordMenuItem = recordItem
-
-        menu.addItem(.separator())
-
-        // --- Provider quick-switch submenu ---
-        // Per codex's minimal-scope advice, ONLY the provider gets a
-        // submenu. Language and post-processing preset live in
-        // Settings — they're infrequent to change and would bloat the
-        // root menu if exposed here.
-        let providerParent = NSMenuItem(title: L10n.provider, action: nil, keyEquivalent: "")
-        let providerMenu = NSMenu()
-        providerMenu.autoenablesItems = false
-        for p in TranscriptionProvider.allCases {
-            let item = NSMenuItem(
-                title: p.displayName,
-                action: #selector(selectProvider(_:)),
-                keyEquivalent: ""
-            )
-            item.target = self
-            // `representedObject` holds the raw value so the action
-            // handler is a one-liner lookup instead of a switch.
-            item.representedObject = p.rawValue
-            providerMenu.addItem(item)
-        }
-        providerParent.submenu = providerMenu
-        menu.addItem(providerParent)
-        self.providerSubmenu = providerMenu
-
-        // --- Auto-offline-on-timeout toggle (ADR-014) ---
-        let autoOfflineItem = NSMenuItem(
-            title: L10n.autoOfflineOnTimeout,
-            action: #selector(toggleAutoOfflineOnTimeout(_:)),
-            keyEquivalent: ""
-        )
-        autoOfflineItem.target = self
-        menu.addItem(autoOfflineItem)
-        self.autoOfflineOnTimeoutMenuItem = autoOfflineItem
 
         menu.addItem(.separator())
 
@@ -688,12 +653,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                     item.title = L10n.permissions
                 } else if item.action == #selector(showAbout(_:)) {
                     item.title = L10n.about
-                } else if item.action == #selector(toggleAutoOfflineOnTimeout(_:)) {
-                    item.title = L10n.autoOfflineOnTimeout
                 } else if item.action == #selector(quit(_:)) {
                     item.title = L10n.quit
-                } else if item.submenu != nil && item.action == nil {
-                    item.title = L10n.provider
                 }
             }
         }
@@ -701,23 +662,17 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         // Header row content — three bits of info:
         //   Line 1:  current state (Recording / Transcribing / Ready) + provider + model
         //   Line 2:  "Hotkey: <combo>"   (or Fn transport reminder)
-        let provider = Preferences.provider
-        let modelLabel = Preferences.currentModel
-        let hotkeyLabel = Preferences.fnKeyEnabled
-            ? "Fn (🌐)"
-            : HotkeyFormatter.format(
-                keyCode: Preferences.hotkeyKeyCode,
-                modifiers: Preferences.hotkeyModifiers
-              )
+        let route = activeRoute ?? DictationRoute()
+        let modelLabel = route.model
 
         let stateLine: String
         switch state {
         case .idle:
-            stateLine = "\(provider.shortName) · \(modelLabel)"
+            stateLine = modelLabel
         case .recording:
-            stateLine = "● Recording · \(provider.shortName)"
+            stateLine = L10n.mainStatusRecording
         case .transcribing:
-            stateLine = "⋯ Transcribing · \(provider.shortName)"
+            stateLine = L10n.mainStatusTranscribing
         }
 
         let body = NSMutableAttributedString()
@@ -728,8 +683,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                 .foregroundColor: NSColor.secondaryLabelColor
             ]
         ))
+        body.append(NSAttributedString(string: L10n.onDeviceOnly + "\n"))
         body.append(NSAttributedString(
-            string: "Hotkey: \(hotkeyLabel)",
+            string: "\(L10n.hotkey)  \(hotkeyLabel)",
             attributes: [
                 .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
                 .foregroundColor: NSColor.tertiaryLabelColor
@@ -737,24 +693,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         ))
         headerMenuItem?.attributedTitle = body
 
-        // Provider submenu checkmark — exactly one item with .on,
-        // everything else .off. We compare by rawValue (stored in
-        // `representedObject`) so the loop does not allocate.
-        let activeRaw = provider.rawValue
-        providerSubmenu?.items.forEach { item in
-            let match = (item.representedObject as? String) == activeRaw
-            item.state = match ? .on : .off
-        }
-
-        // Auto-offline toggle: disable when local whisper.cpp isn't configured.
-        // Without a local fallback, the toggle would silently no-op (the
-        // FallbackTranscriptionService gates the timeout race on `let fallback`).
-        let localReady = Preferences.isLocalWhisperReady
-        if let item = autoOfflineOnTimeoutMenuItem {
-            item.isEnabled = localReady
-            item.state = (localReady && Preferences.autoOfflineOnTimeout) ? .on : .off
-            item.toolTip = localReady ? nil : L10n.autoOfflineNeedsLocalWhisperTooltip
-        }
+        refreshRetryActions()
     }
 
     // MARK: - Actions
@@ -778,6 +717,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             NSLog("WhisperHot: hotkey ignored — transcription in flight")
         case .idle:
             guard !isStartingRecording else { return }
+            guard Preferences.isLocalWhisperReady else {
+                setPostProcessingError(L10n.mainLocalProviderMissingDetail, raw: true)
+                settingsWindowController.show()
+                return
+            }
             isStartingRecording = true
             Task { @MainActor in
                 defer { self.isStartingRecording = false }
@@ -801,6 +745,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         do {
             let url = try audioRecorder.startRecording()
             currentRecordingURL = url
+            let route = DictationRoute()
+            activeRoute = route
+            preparationID = route.recognizer().prepare(options: transcriptionOptions(route: route))
             // Tell the retention sweeper not to delete the in-flight WAV
             // if the user hits "Wipe all" mid-session.
             AudioRetentionSweeper.activeRecordingURL = url
@@ -816,6 +763,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             playChimeIfEnabled(.start)
         } catch {
             NSLog("WhisperHot: start error → \(error.localizedDescription)")
+            setPostProcessingError(L10n.recordingErrorBanner(error.localizedDescription), raw: true)
             recordingTarget = nil
             currentRecordingURL = nil
             AudioRetentionSweeper.activeRecordingURL = nil
@@ -860,40 +808,42 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private func stopRecordingFromMenu() {
         let wantsRaw = pendingWantsRawOutput
         pendingWantsRawOutput = false
-        do {
-            let url = try audioRecorder.stopRecording()
-            NSLog("WhisperHot: saved → \(url.path)\(wantsRaw ? " (raw output requested)" : "")")
-            configureButton(recording: false)
-            // Don't hide indicator — switch to transcribing animation.
-            // It will be hidden in finishTranscription after text is pasted.
-            indicatorController.showTranscribing()
-            playChimeIfEnabled(.stop)
-            kickOffTranscription(audioURL: url, wantsRawOutput: wantsRaw)
-        } catch {
-            NSLog("WhisperHot: stop error → \(error.localizedDescription)")
-            state = .idle
-            recordMenuItem?.title = L10n.startRecording
-            configureButton(recording: false)
-            indicatorController.hide()
-            recordingTarget = nil
-            currentRecordingURL = nil
-            AudioRetentionSweeper.activeRecordingURL = nil
+        state = .transcribing
+        transcriptionEpoch &+= 1
+        let stopEpoch = transcriptionEpoch
+        configureButton(recording: false)
+        indicatorController.showTranscribing()
+        playChimeIfEnabled(.stop)
+        audioRecorder.stopRecording { [weak self] result in
+            guard let self, self.transcriptionEpoch == stopEpoch else { return }
+            switch result {
+            case .success(let url):
+                self.kickOffTranscription(audioURL: url, wantsRawOutput: wantsRaw)
+            case .failure(let error):
+                self.resetControllerStateToIdle()
+                self.setPostProcessingError(L10n.recordingErrorBanner(error.localizedDescription), raw: true)
+            }
         }
     }
 
     private func handleAutoStop() {
         // Recorder stopped itself (e.g. audio configuration change). There is no
         // meaningful partial recording to transcribe — just return the menu to idle.
-        state = .idle
-        recordMenuItem?.title = L10n.startRecording
-        configureButton(recording: false)
-        indicatorController.hide()
-        recordingTarget = nil
-        currentRecordingURL = nil
-        AudioRetentionSweeper.activeRecordingURL = nil
+        resetControllerStateToIdle()
     }
 
-    private func kickOffTranscription(audioURL: URL, wantsRawOutput: Bool = false) {
+    private func transcriptionOptions(route: DictationRoute) -> TranscriptionOptions {
+        var options = TranscriptionOptions()
+        options.model = route.model
+        options.language = Preferences.language
+        let hints = Preferences.vocabularyHints.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !hints.isEmpty {
+            options.prompt = hints
+        }
+        return options
+    }
+
+    private func kickOffTranscription(audioURL: URL, wantsRawOutput: Bool) {
         // Defensive: cancel a stranded prior task before launching a new one.
         // The state-machine guards against re-entry while .transcribing, but
         // sleep/wake and future code paths may bypass that guard.
@@ -906,31 +856,13 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
         // Snapshot all preferences on the main actor, then hand off to
         // TranscriptionCoordinator which runs the full pipeline off-main.
-        let coordinator = TranscriptionCoordinator.fromPreferences(
-            provider: Preferences.provider,
-            recordingTarget: recordingTarget,
-            wantsRawOutput: wantsRawOutput
-        )
-
-        var options = TranscriptionOptions()
-        options.model = Preferences.currentModel
-        options.language = Preferences.language
-        let hints = Preferences.vocabularyHints.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !hints.isEmpty {
-            options.prompt = hints
-        }
-
-        NSLog("WhisperHot: transcription task launching (epoch=\(myEpoch), provider=\(Preferences.provider.rawValue))")
+        let route = DictationRoute(raw: wantsRawOutput)
+        activeRoute = route
+        let coordinator = TranscriptionCoordinator.fromPreferences(route: route, recordingTarget: recordingTarget)
+        let options = transcriptionOptions(route: route)
+        NSLog("WhisperHot: transcription task launching (epoch=\(myEpoch))")
         transcriptionTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let outcome: TranscriptionOutcome
-            let coordResult = await coordinator.run(audioURL: audioURL, options: options)
-            switch coordResult {
-            case .success(let result):
-                outcome = .success(result)
-            case .failure(let message):
-                outcome = .failure(message)
-            }
-            NSLog("WhisperHot: transcription task returned (epoch=\(myEpoch), \(coordResult.logTag))")
+            let outcome = await coordinator.run(audioURL: audioURL, options: options)
             await self?.deliverTranscriptionResult(outcome: outcome, epoch: myEpoch)
         }
     }
@@ -941,16 +873,18 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     /// superseded (new recording started before old result arrived); routing
     /// that through finishTranscription would reset state in the middle of an
     /// unrelated user action.
-    private func deliverTranscriptionResult(outcome: TranscriptionOutcome, epoch: UInt64) {
+    private func deliverTranscriptionResult(outcome: TranscriptionCoordinator.Outcome, epoch: UInt64) {
         guard epoch == transcriptionEpoch else {
             NSLog("WhisperHot: discarding stale transcription result (epoch=\(epoch), current=\(transcriptionEpoch))")
             return
         }
         transcriptionTask = nil
+        cancelPreparation()
         finishTranscription(outcome: outcome)
     }
 
-    private func finishTranscription(outcome: TranscriptionOutcome) {
+    private func finishTranscription(outcome: TranscriptionCoordinator.Outcome) {
+        activeRoute = nil
         state = .idle
         recordMenuItem?.title = L10n.startRecording
         indicatorController.hide()
@@ -964,28 +898,23 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             if case .succeeded(let model, let preset) = result.postProcessing {
                 NSLog("WhisperHot: post-processed via \(model) (\(preset))")
             }
-            if Preferences.autoPaste {
-                let pasteOutcome = pasteService.deliver(text: result.text, targetApp: target)
-                NSLog("WhisperHot: paste outcome → \(pasteOutcome.description)")
-            } else {
-                let pasteboard = NSPasteboard.general
-                pasteboard.clearContents()
-                _ = pasteboard.setString(result.text, forType: .string)
-                NSLog("WhisperHot: copied to clipboard (auto-paste disabled in settings)")
+            let wasRetry = lastAudioURL != nil && lastFailedRecording?.url == lastAudioURL
+            let pasteTarget = Preferences.autoPaste && !wasRetry ? target : nil
+            let pasteOutcome = pasteService.deliver(text: result.text, targetApp: pasteTarget)
+            NSLog("WhisperHot: paste outcome → \(pasteOutcome.description)")
+            if case .pasteboardWriteFailed = pasteOutcome {
+                if let url = lastAudioURL { lastFailedRecording = FailedDictation(url: url) }
+                setPostProcessingError(L10n.copyFailed, raw: true)
+                AudioRetentionSweeper.activeRecordingURL = nil
+                return
             }
+            if wasRetry { lastFailedRecording = nil }
             playChimeIfEnabled(.done)
-
-            // Non-modal signal: post-processing failure or offline fallback
-            // shows up as a sticky banner at the top of the status menu.
-            if result.usedOfflineFallback {
-                setPostProcessingError(L10n.offlineFallbackBanner, raw: true)
-            } else {
-                switch result.postProcessing {
-                case .failed(let reason):
-                    setPostProcessingError(reason)
-                case .succeeded, .none:
-                    setPostProcessingError(nil)
-                }
+            switch result.postProcessing {
+            case .failed(let reason):
+                setPostProcessingError(reason)
+            case .succeeded, .none:
+                setPostProcessingError(wasRetry ? L10n.retryCopied : nil, raw: true)
             }
 
             // Persist to encrypted history if the user opted in.
@@ -1012,7 +941,14 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             if Preferences.audioRetention == .immediate, historyOK, let url = lastAudioURL {
                 AudioRetentionSweeper.delete(url)
             }
+        case .noSpeech:
+            setPostProcessingError(L10n.noSpeech, raw: true)
+            if let url = lastAudioURL {
+                if lastFailedRecording?.url == url { lastFailedRecording = nil }
+                if Preferences.audioRetention == .immediate { AudioRetentionSweeper.delete(url) }
+            }
         case .failure(let message):
+            if let url = lastAudioURL { lastFailedRecording = FailedDictation(url: url) }
             NSLog("WhisperHot: transcription error")
             // Show error banner in menu so user knows something went wrong
             setPostProcessingError(L10n.transcriptionErrorBanner(message), raw: true)
@@ -1025,7 +961,41 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         AudioRetentionSweeper.activeRecordingURL = nil
     }
 
+    private func refreshRetryActions() {
+        if let recording = lastFailedRecording, !recording.isAvailable(retention: Preferences.audioRetention) {
+            lastFailedRecording = nil
+        }
+        let hidden = lastFailedRecording == nil
+        retryMenuItem?.isHidden = hidden
+        retryMenuItem?.isEnabled = state == .idle && Preferences.isLocalWhisperReady
+        retryMenuItem?.title = L10n.retryLocally
+        deleteFailedMenuItem?.isHidden = hidden
+        deleteFailedMenuItem?.isEnabled = state == .idle
+        deleteFailedMenuItem?.title = L10n.deleteFailedRecording
+    }
+
+    @objc private func retryLocally() {
+        refreshRetryActions()
+        guard state == .idle, !isStartingRecording, Preferences.isLocalWhisperReady,
+              let url = lastFailedRecording?.url else { return }
+        setPostProcessingError(nil)
+        recordingTarget = nil
+        currentRecordingURL = url
+        AudioRetentionSweeper.activeRecordingURL = url
+        indicatorController.show(destination: L10n.indicatorClipboardTarget)
+        indicatorController.showTranscribing()
+        kickOffTranscription(audioURL: url, wantsRawOutput: true)
+    }
+
+    @objc private func deleteFailedRecording() {
+        guard state == .idle, let url = lastFailedRecording?.url else { return }
+        AudioRetentionSweeper.delete(url)
+        refreshRetryActions()
+        if lastFailedRecording == nil { setPostProcessingError(nil) }
+    }
+
     private func setPostProcessingError(_ error: String?, raw: Bool = false) {
+        lastNotice = error
         if let error {
             let truncated = error.count > 80 ? String(error.prefix(80)) + "…" : error
             postProcessingErrorMenuItem?.title = raw ? truncated : "⚠ Post-processing: \(truncated)"
@@ -1051,35 +1021,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         openMainWindowHandler?()
     }
 
-    /// Provider quick-switch from the status menu. Writes the new
-    /// raw value to Preferences; everything downstream (next
-    /// transcription, header refresh) picks it up automatically.
-    @objc private func selectProvider(_ sender: Any?) {
-        guard let item = sender as? NSMenuItem,
-              let raw = item.representedObject as? String,
-              let picked = TranscriptionProvider(rawValue: raw) else {
-            return
-        }
-        if picked == Preferences.provider { return }
-        UserDefaults.standard.set(picked.rawValue, forKey: Preferences.Key.provider)
-    }
-
-    @objc private func toggleAutoOfflineOnTimeout(_ sender: Any?) {
-        let next = !Preferences.autoOfflineOnTimeout
-        UserDefaults.standard.set(next, forKey: Preferences.Key.autoOfflineOnTimeout)
-        autoOfflineOnTimeoutMenuItem?.state = next ? .on : .off
-    }
-
     @objc private func showAbout(_ sender: Any?) {
         let bundleShort = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
         let bundleBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
         let alert = NSAlert()
         alert.messageText = "WhisperHot"
-        alert.informativeText = """
-        Version \(bundleShort) (build \(bundleBuild))
-        Personal macOS menu-bar voice-to-text.
-        Signed locally with whisper-hot-local (self-signed).
-        """
+        alert.informativeText = "\(bundleShort) (\(bundleBuild))\n\(L10n.onDeviceOnly)"
         alert.alertStyle = .informational
         alert.addButton(withTitle: "OK")
         NSApp.activate(ignoringOtherApps: true)
@@ -1114,28 +1061,25 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             mode = .transcribing
         }
 
-        let hotkeyLabel = Preferences.fnKeyEnabled
-            ? "Fn (🌐)"
-            : HotkeyFormatter.format(
-                keyCode: Preferences.hotkeyKeyCode,
-                modifiers: Preferences.hotkeyModifiers
-            )
 
+        let route = activeRoute ?? DictationRoute()
         return InterfaceSnapshot(
             mode: mode,
-            providerName: Preferences.provider.shortName,
-            providerModel: Preferences.currentModel,
+            providerModel: route.model,
             hotkeyLabel: hotkeyLabel,
-            postProcessingEnabled: Preferences.postProcessingEnabled,
-            postProcessingProviderName: Preferences.ppProvider.displayName,
+            postProcessingEnabled: route.editText,
             postProcessingPresetName: Preferences.postProcessingPreset.displayName,
             contextRoutingEnabled: Preferences.contextRoutingEnabled,
             historyEnabled: Preferences.historyEnabled,
             localWhisperReady: Preferences.isLocalWhisperReady,
-            autoOfflineOnTimeout: Preferences.autoOfflineOnTimeout,
+            recordingDestination: state == .idle ? nil : pasteDestinationLabel(),
+            lastNotice: lastNotice,
+            canRetryLocally: state == .idle && lastFailedRecording?.isAvailable(retention: Preferences.audioRetention) == true && Preferences.isLocalWhisperReady,
             autoPasteEnabled: Preferences.autoPaste
         )
     }
+
+    func retryLastRecordingFromInterface() { retryLocally() }
 
     func toggleRecordingFromInterface(wantsRawOutput: Bool = false) {
         toggleRecording(nil, wantsRawOutput: wantsRawOutput)
@@ -1157,14 +1101,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     private func showMicrophoneDeniedAlert() {
         let alert = NSAlert()
-        alert.messageText = "Microphone access denied"
-        alert.informativeText = """
-        WhisperHot needs microphone access to record audio.
-        Open System Settings → Privacy & Security → Microphone and enable WhisperHot.
-        """
+        alert.messageText = L10n.microphoneNeeded
+        alert.informativeText = L10n.microphonePurpose
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "Open Settings")
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: L10n.mainOpenSettings)
+        alert.addButton(withTitle: L10n.installerCancel)
         NSApp.activate(ignoringOtherApps: true)
         let response = alert.runModal()
         if response == .alertFirstButtonReturn {

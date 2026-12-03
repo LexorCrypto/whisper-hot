@@ -43,10 +43,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        newWindow.title = "WhisperHot Settings"
+        newWindow.title = L10n.settings
         newWindow.isReleasedWhenClosed = false
         newWindow.contentView = hostingView
         newWindow.center()
+        newWindow.setFrameAutosaveName("WhisperHotSettings")
         newWindow.delegate = self
 
         self.window = newWindow
