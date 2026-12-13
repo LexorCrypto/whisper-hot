@@ -1,9 +1,22 @@
 import AppKit
 import Carbon.HIToolbox
+import ServiceManagement
 import XCTest
 @testable import WhisperHotLib
 
 final class PanelAndPrivacyTests: XCTestCase {
+    @MainActor
+    func testLoginStatusDoesNotInferInstallationLocationFromMissingService() {
+        let message = LaunchAtLoginController.statusDescription
+        XCTAssertEqual(message(.enabled), "")
+        XCTAssertEqual(message(.notRegistered), "")
+        XCTAssertEqual(message(.requiresApproval), L10n.loginPending)
+        let missing = message(.notFound)
+        XCTAssertFalse(missing.isEmpty)
+        XCTAssertFalse(missing.contains("Программы"))
+        XCTAssertFalse(missing.contains("Applications"))
+    }
+
     func testDelayedRecordingNeverChangesPasteTarget() {
         let own = ProcessInfo.processInfo.processIdentifier
         let expected = own + 1

@@ -18,76 +18,81 @@ struct DashboardView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                VStack(spacing: 8) {
-                    primaryControl
-                    Text(heading)
-                        .font(.system(size: 24, weight: .semibold, design: .rounded))
-                        .accessibilityAddTraits(.isHeader)
-                    if mode == .idle && !ready {
-                        Text(model.snapshot.localWhisperReady ? L10n.microphonePurpose : L10n.mainLocalProviderMissingDetail)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    if model.snapshot.canCancel {
-                        Button(L10n.cancelRecognition, action: model.cancelTranscription)
-                            .keyboardShortcut(.cancelAction)
-                    } else if mode != .transcribing {
-                        Button(action: action.perform) {
-                            Text(action.title).fontWeight(.medium)
-                                .foregroundStyle(Color.accentColor)
-                        }
-                        .buttonStyle(.plain)
-                        .keyboardShortcut(.defaultAction)
-                    }
-                }
-                if let notice = model.snapshot.lastNotice {
-                    Label(notice, systemImage: "info.circle")
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                }
-                if model.snapshot.canRetryLocally {
-                    Button(L10n.retryLocally) { model.retryLastRecording() }
-                        .buttonStyle(.borderedProminent)
-                }
-
-                VStack(spacing: 0) {
-                    row(.hotkey, L10n.shortcut, "keyboard", model.snapshot.hotkeyLabel)
-                    Divider().padding(.leading, 32)
-                    HStack(spacing: 10) {
-                        rowTitle(L10n.speechLanguage, "globe")
-                        Spacer()
-                        SpeechLanguagePicker(selection: $language)
-                            .labelsHidden()
-                            .fixedSize()
-                            .disabled(mode != .idle)
-                    }
-                    .frame(minHeight: 40)
-                    Divider().padding(.leading, 32)
-                    row(.speechModel, L10n.speechModel, "cpu", modelTitle)
-                        .help(model.snapshot.providerModel)
-                    Divider().padding(.leading, 32)
-                    row(.recording, L10n.dictationDestination, "text.cursor", model.destinationLabel)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 4)
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.09)))
-
-                Button { model.section = .settings(.historyPrivacy) } label: {
-                    Label(L10n.onDeviceOnly, systemImage: "lock.shield")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help(L10n.mainPrivacySettings)
+        GeometryReader { available in
+            ScrollView {
+                controls.frame(maxWidth: .infinity, minHeight: available.size.height)
             }
-            .padding(.horizontal, 26)
-            .padding(.vertical, 24)
-            .frame(maxWidth: 604)
-            .frame(maxWidth: .infinity)
         }
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var controls: some View {
+        VStack(spacing: 20) {
+            VStack(spacing: 8) {
+                primaryControl
+                Text(heading)
+                    .font(.system(size: 24, weight: .semibold, design: .rounded))
+                    .accessibilityAddTraits(.isHeader)
+                if mode == .idle && !ready {
+                    Text(model.snapshot.localWhisperReady ? L10n.microphonePurpose : L10n.mainLocalProviderMissingDetail)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                if model.snapshot.canCancel {
+                    Button(L10n.cancelRecognition, action: model.cancelTranscription)
+                        .keyboardShortcut(.cancelAction)
+                } else if mode != .transcribing {
+                    Button(action: action.perform) {
+                        Text(action.title).fontWeight(.medium)
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+            if let notice = model.snapshot.lastNotice {
+                Label(notice, systemImage: "info.circle")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            if model.snapshot.canRetryLocally {
+                Button(L10n.retryLocally) { model.retryLastRecording() }
+                    .buttonStyle(.borderedProminent)
+            }
+
+            VStack(spacing: 0) {
+                row(.hotkey, L10n.shortcut, "keyboard", model.snapshot.hotkeyLabel)
+                Divider().padding(.leading, 32)
+                HStack(spacing: 10) {
+                    rowTitle(L10n.speechLanguage, "globe")
+                    Spacer()
+                    SpeechLanguagePicker(selection: $language)
+                        .labelsHidden()
+                        .fixedSize()
+                        .disabled(mode != .idle)
+                }
+                .frame(minHeight: 40)
+                Divider().padding(.leading, 32)
+                row(.speechModel, L10n.speechModel, "cpu", modelTitle)
+                    .help(model.snapshot.providerModel)
+                Divider().padding(.leading, 32)
+                row(.recording, L10n.dictationDestination, "text.cursor", model.destinationLabel)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 4)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.09)))
+
+            Button { model.section = .settings(.historyPrivacy) } label: {
+                Label(L10n.onDeviceOnly, systemImage: "lock.shield")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help(L10n.mainPrivacySettings)
+        }
+        .padding(.horizontal, 26)
+        .padding(.vertical, 24)
+        .frame(maxWidth: 604)
     }
 
     private var modelTitle: String {
