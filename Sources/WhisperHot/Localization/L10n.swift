@@ -59,12 +59,12 @@ enum L10n {
     static var afterTranscription: String { lang == .ru ? "После транскрипции" : "After transcription" }
     static var autoPasteToggle: String { lang == .ru ? "Автоматически вставлять в активное приложение" : "Auto-paste into the active app" }
     static var soundChimesToggle: String { lang == .ru ? "Звуковые сигналы" : "Play sound chimes" }
-    static var autoPasteHint: String { lang == .ru ? "Для автовставки нужен универсальный доступ. Если окно сменится, текст останется в буфере обмена." : "Auto-paste requires Accessibility. If focus changes, the text stays on the clipboard." }
+    static var autoPasteHint: String { lang == .ru ? "Для автовставки нужен универсальный доступ. Если активно другое приложение, текст останется в буфере обмена." : "Auto-paste requires Accessibility. If a different app is active, the text stays on the clipboard." }
     static var indicator: String { lang == .ru ? "Индикатор" : "Indicator" }
     static var style: String { lang == .ru ? "Стиль" : "Style" }
     static var startup: String { lang == .ru ? "Автозапуск" : "Startup" }
     static var loginPending: String { lang == .ru ? "Разрешите автозапуск в системных настройках в разделе «Основные» → «Объекты входа»." : "Approve WhisperHot in System Settings → General → Login Items." }
-    static var loginNotFound: String { lang == .ru ? "Перенесите WhisperHot в «Программы» и повторите попытку." : "Move WhisperHot to Applications and try again." }
+    static var loginNotFound: String { lang == .ru ? "macOS не нашла WhisperHot среди объектов входа." : "macOS could not find WhisperHot in Login Items." }
     static var loginUnknown: String { lang == .ru ? "Не удалось проверить автозапуск." : "The login item status is unavailable." }
     static var launchAtLogin: String { lang == .ru ? "Запускать при входе в систему" : "Launch at login" }
     static var interfaceLanguage: String { lang == .ru ? "Язык интерфейса" : "Interface language" }

@@ -67,12 +67,8 @@ struct SettingsView: View {
     @AppStorage(Preferences.Key.localLLMModelPath) private var localLLMModelPath: String = ""
     @AppStorage(Preferences.Key.appLanguage) private var appLanguage: AppLanguage = .ru
 
-    @State private var launchAtLoginEnabled: Bool = LaunchAtLoginController.isEnabled
-    @State private var launchAtLoginStatus: String = LaunchAtLoginController.statusDescription
-    /// When true, the next onChange for `launchAtLoginEnabled` is the
-    /// programmatic revert we triggered ourselves, not a fresh user click.
-    /// Skip the side effect so we don't re-enter register()/unregister().
-    @State private var suppressLaunchAtLoginChange: Bool = false
+    @State private var loginStatus: SMAppService.Status = .notRegistered
+    @State private var loginError: String?
 
     @State private var contextRules: [ContextRule] = Preferences.contextRules
     @AppStorage(Preferences.Key.vocabularyHints) private var vocabularyHints: String = ""
@@ -93,10 +89,6 @@ struct SettingsView: View {
             case .historyPrivacy: historyPrivacyTab
             case .updates: updatesTab
             }
-        }
-        .onAppear { refreshLaunchAtLoginState() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            refreshLaunchAtLoginState()
         }
     }
 
@@ -137,31 +129,30 @@ struct SettingsView: View {
             }
 
             Section(L10n.startup) {
-                Toggle(L10n.launchAtLogin, isOn: $launchAtLoginEnabled)
-                    .onChange(of: launchAtLoginEnabled) { newValue in
-                        if suppressLaunchAtLoginChange {
-                            suppressLaunchAtLoginChange = false
-                            return
-                        }
-
-                        var failureMessage: String?
+                Toggle(L10n.launchAtLogin, isOn: Binding(
+                    get: { loginStatus == .enabled },
+                    set: { enabled in
                         do {
-                            try LaunchAtLoginController.setEnabled(newValue)
+                            try LaunchAtLoginController.setEnabled(enabled)
+                            loginError = nil
                         } catch {
-                            failureMessage = LaunchAtLoginController.describe(error: error)
+                            loginError = LaunchAtLoginController.describe(error: error)
                         }
-
-                        let actual = LaunchAtLoginController.isEnabled
-                        if actual != launchAtLoginEnabled {
-                            suppressLaunchAtLoginChange = true
-                            launchAtLoginEnabled = actual
-                        }
-                        launchAtLoginStatus = failureMessage ?? LaunchAtLoginController.statusDescription
+                        loginStatus = LaunchAtLoginController.status
                     }
-                if !launchAtLoginStatus.isEmpty {
-                    Text(launchAtLoginStatus).font(.caption).foregroundStyle(.secondary)
+                ))
+                let message = loginError ?? LaunchAtLoginController.statusDescription(loginStatus)
+                if !message.isEmpty {
+                    Text(message).font(.caption).foregroundStyle(.secondary)
+                }
+                if loginStatus == .requiresApproval {
+                    Button(L10n.mainOpenSystemSettings) { SMAppService.openSystemSettingsLoginItems() }
                 }
             }
+        }
+        .onAppear { refreshLaunchAtLoginState() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshLaunchAtLoginState()
         }
         .formStyle(.grouped)
     }
@@ -644,12 +635,8 @@ struct SettingsView: View {
     }
 
     private func refreshLaunchAtLoginState() {
-        let actual = LaunchAtLoginController.isEnabled
-        if actual != launchAtLoginEnabled {
-            suppressLaunchAtLoginChange = true
-            launchAtLoginEnabled = actual
-        }
-        launchAtLoginStatus = LaunchAtLoginController.statusDescription
+        loginStatus = LaunchAtLoginController.status
+        loginError = nil
     }
 
     // MARK: - File pickers
