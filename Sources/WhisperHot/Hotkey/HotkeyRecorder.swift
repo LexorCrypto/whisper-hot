@@ -12,7 +12,7 @@ extension Notification.Name {
     /// cancel, window close, or the Fn-key toggle flipping on. Observers
     /// should re-apply the current preferences-backed hotkey bindings.
     static let whisperHotHotkeyRecorderDidDisarm = Notification.Name("WhisperHot.hotkeyRecorderDidDisarm")
-    /// Posted by `SettingsWindowController.windowWillClose` so the recorder
+    /// Posted by `MainWindowController.windowWillClose` so the recorder
     /// can drop its local NSEvent monitor even though `.onDisappear` is
     /// unreliable — the SwiftUI hosting view is reused across open/close.
     static let whisperHotSettingsWillClose = Notification.Name("WhisperHot.settingsWillClose")
@@ -24,6 +24,8 @@ extension Notification.Name {
 /// keyboard shows `Z` where a US keyboard shows `Y` for the same physical key).
 enum HotkeyFormatter {
     static func format(keyCode: Int, modifiers: Int) -> String {
+        let keyCode = Preferences.validKeyCode(keyCode)
+        let modifiers = Preferences.validModifiers(modifiers)
         var result = ""
         if modifiers & controlKey != 0 { result += "⌃" }
         if modifiers & optionKey != 0 { result += "⌥" }
@@ -165,9 +167,9 @@ struct HotkeyRecorderView: View {
     private var displayText: String {
         if isRecording {
             if rejectionFlash != nil {
-                return "Need ⌘/⌥/⌃…"
+                return L10n.needModifier
             }
-            return "Press combo…"
+            return L10n.pressKeys
         }
         return HotkeyFormatter.format(keyCode: keyCode, modifiers: modifiers)
     }

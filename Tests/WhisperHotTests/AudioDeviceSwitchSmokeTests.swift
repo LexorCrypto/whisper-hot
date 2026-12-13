@@ -17,7 +17,8 @@ final class AudioDeviceSwitchSmokeTests: XCTestCase {
     /// build a new one, read the format.
     func testFreshEngineReportsUsableInputFormat() throws {
         let systemDefault = try Self.requireDefaultInputDeviceID()
-        print("SMOKE input devices: \(Self.inputDevices()); default=\(systemDefault)")
+        let devices = try Self.inputDevices()
+        print("SMOKE input devices: \(devices); default=\(systemDefault)")
         try XCTSkipIf(
             systemDefault == AudioDeviceID(kAudioObjectUnknown),
             "no input device on this machine"
@@ -61,6 +62,13 @@ final class AudioDeviceSwitchSmokeTests: XCTestCase {
             systemDefault,
             "engine reports the physical input device now — revisit rebuildEngine()"
         )
+    }
+
+    func testInvalidDeviceQuerySurfacesCoreAudioStatus() {
+        XCTAssertThrowsError(try Self.inputChannelCount(AudioDeviceID(kAudioObjectUnknown))) { error in
+            guard let failure = error as? CoreAudioQueryFailure else { return XCTFail("Unexpected error: \(error)") }
+            XCTAssertNotEqual(failure.status, noErr)
+        }
     }
 
     private static let transcriptionFormat = AVAudioFormat(
@@ -123,39 +131,49 @@ final class AudioDeviceSwitchSmokeTests: XCTestCase {
     }
 
     /// Ids of every device exposing at least one input channel.
-    private static func inputDevices() -> [AudioDeviceID] {
+    private static func inputDevices() throws -> [AudioDeviceID] {
         var address = globalAddress(kAudioHardwarePropertyDevices)
         var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(
+        let sizeStatus = AudioObjectGetPropertyDataSize(
             AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size
-        ) == noErr, size > 0 else { return [] }
+        )
+        guard sizeStatus == noErr else {
+            throw CoreAudioQueryFailure(property: "kAudioHardwarePropertyDevices size", status: sizeStatus)
+        }
+        guard size > 0 else { return [] }
 
         var ids = [AudioDeviceID](
             repeating: 0,
             count: Int(size) / MemoryLayout<AudioDeviceID>.size
         )
-        guard AudioObjectGetPropertyData(
+        let dataStatus = AudioObjectGetPropertyData(
             AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &ids
-        ) == noErr else { return [] }
-
-        return ids.filter { inputChannelCount($0) > 0 }
+        )
+        guard dataStatus == noErr else {
+            throw CoreAudioQueryFailure(property: "kAudioHardwarePropertyDevices data", status: dataStatus)
+        }
+        return try ids.prefix(Int(size) / MemoryLayout<AudioDeviceID>.size).filter { try inputChannelCount($0) > 0 }
     }
 
-    private static func inputChannelCount(_ id: AudioDeviceID) -> Int {
+    private static func inputChannelCount(_ id: AudioDeviceID) throws -> Int {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyStreamConfiguration,
             mScope: kAudioObjectPropertyScopeInput,
             mElement: kAudioObjectPropertyElementMain
         )
         var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size) == noErr, size > 0 else {
-            return 0
+        let sizeStatus = AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size)
+        guard sizeStatus == noErr else {
+            throw CoreAudioQueryFailure(property: "kAudioDevicePropertyStreamConfiguration size (id=\(id))", status: sizeStatus)
         }
+        guard size > 0 else { return 0 }
         let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: 16)
         defer { raw.deallocate() }
-        guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, raw) == noErr else {
-            return 0
+        let dataStatus = AudioObjectGetPropertyData(id, &address, 0, nil, &size, raw)
+        guard dataStatus == noErr else {
+            throw CoreAudioQueryFailure(property: "kAudioDevicePropertyStreamConfiguration data (id=\(id))", status: dataStatus)
         }
+        guard size > 0 else { return 0 }
         let list = raw.assumingMemoryBound(to: AudioBufferList.self)
         return UnsafeMutableAudioBufferListPointer(list).reduce(0) { $0 + Int($1.mNumberChannels) }
     }

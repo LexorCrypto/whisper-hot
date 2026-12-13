@@ -1,146 +1,157 @@
-import AppKit
 import SwiftUI
 
 struct TranscriptHistoryView: View {
     let store: HistoryStore
     @State private var records: [TranscriptRecord] = []
     @State private var errorMessage: String?
+    @State private var confirmClear = false
+    @State private var copyFailed = false
+    @AppStorage(Preferences.Key.historyEnabled) private var historyEnabled = Preferences.Defaults.historyEnabled
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            headerBar
-
+            HStack(spacing: 12) {
+                if errorMessage == nil {
+                    Text(L10n.historyCount(records.count)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(L10n.historyReload) { reload() }
+                Button(L10n.historyClearAll, role: .destructive) { confirmClear = true }
+                    .disabled(records.isEmpty && errorMessage == nil)
+            }
+            .padding()
             Divider()
-
             if let errorMessage {
                 Text(errorMessage)
-                    .font(.caption)
-                    .foregroundColor(.red)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
+                    .textSelection(.enabled)
+                    .foregroundStyle(.red)
+                    .padding()
             }
-
-            if records.isEmpty {
-                emptyState
-            } else {
+            if copyFailed {
+                Text(L10n.historyCopyFailure).font(.caption).foregroundStyle(.red).padding(.horizontal)
+            }
+            if errorMessage == nil && records.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "text.magnifyingglass").font(.largeTitle)
+                    Text(L10n.historyEmpty).font(.title3)
+                    Text(historyEnabled ? L10n.historyReadyToSave : L10n.historyDisabled)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if errorMessage == nil {
                 List(records) { record in
                     rowView(for: record)
-                        .contextMenu {
-                            Button("Copy to clipboard") { copy(record) }
-                        }
+                        .contextMenu { Button(L10n.historyCopy) { copy(record) } }
                 }
                 .listStyle(.inset)
             }
         }
-        .frame(minWidth: 600, minHeight: 480)
         .onAppear { reload() }
-        .onReceive(NotificationCenter.default.publisher(for: .whisperHotHistoryWillShow)) { _ in
-            reload()
-        }
-    }
-
-    private var headerBar: some View {
-        HStack(spacing: 12) {
-            Text("\(records.count) transcript\(records.count == 1 ? "" : "s")")
-                .font(.caption)
-                .foregroundColor(.secondary)
-
-            Spacer()
-
-            Button("Reload") { reload() }
-            Button("Clear all...") { confirmClear() }
-                .foregroundColor(.red)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "text.magnifyingglass")
-                .font(.system(size: 40))
-                .foregroundColor(.secondary)
-            Text("No transcripts yet")
-                .font(.title3)
-            Text("Enable history in Settings, then record something.")
-                .font(.caption)
-                .foregroundColor(.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onReceive(NotificationCenter.default.publisher(for: .whisperHotHistoryWillShow)) { _ in reload() }
+        .alert(L10n.historyClearTitle, isPresented: $confirmClear) {
+            Button(L10n.historyCancel, role: .cancel) {}
+            Button(L10n.clear, role: .destructive) {
+                do {
+                    try store.clear()
+                    reload()
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+            }
+        } message: { Text(L10n.historyClearExplanation) }
     }
 
     private func rowView(for record: TranscriptRecord) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Text(record.createdAt.formatted(date: .abbreviated, time: .shortened))
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                Text(record.providerModel)
-                    .font(.caption2)
-                    .foregroundColor(.tertiaryLabelColor)
+                Text(record.providerModel).font(.caption2)
                 Spacer()
-                Button("Copy") { copy(record) }
-                    .buttonStyle(.plain)
-                    .font(.caption)
-                    .foregroundColor(.accentColor)
+                Button(L10n.historyCopy) { copy(record) }
             }
-            // `.lineLimit(3)` alone would bound visual wrap rather than
-            // newline-delimited lines, so we slice by newlines first.
+            .font(.caption)
+            .foregroundStyle(.secondary)
             Text(record.preview(lines: 3))
-                .font(.system(size: 12))
                 .lineLimit(3)
-                .truncationMode(.tail)
-                .foregroundColor(.primary)
             if let model = record.postProcessingModel, let preset = record.postProcessingPreset {
-                Text("post-processed via \(model) (\(preset))")
-                    .font(.caption2)
-                    .foregroundColor(.tertiaryLabelColor)
+                Text(L10n.historyProcessed(model, preset)).font(.caption2).foregroundStyle(.secondary)
             } else if record.postProcessingFailed == true {
-                Text("post-processing failed: \(record.postProcessingFailureReason ?? "unknown")")
-                    .font(.caption2)
-                    .foregroundColor(.red)
+                Text(L10n.historyProcessingFailure(record.postProcessingFailureReason))
+                    .font(.caption2).foregroundStyle(.red)
             }
         }
         .padding(.vertical, 4)
     }
 
-    // MARK: - Actions
-
     private func reload() {
+        copyFailed = false
         do {
-            try store.loadIfNeeded()
+            try store.load()
+            records = store.records
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
         }
-        records = store.records
     }
 
     private func copy(_ record: TranscriptRecord) {
-        PasteService.copy(record.text)
-    }
-
-    private func confirmClear() {
-        let alert = NSAlert()
-        alert.messageText = "Clear all transcripts?"
-        alert.informativeText = "This deletes the encrypted history file. This action cannot be undone."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Clear")
-        alert.addButton(withTitle: "Cancel")
-        if alert.runModal() == .alertFirstButtonReturn {
-            do {
-                try store.clear()
-                records = []
-                errorMessage = nil
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-        }
+        copyFailed = !PasteService.copy(record.text)
     }
 }
 
-private extension Color {
-    static var tertiaryLabelColor: Color {
-        Color(nsColor: NSColor.tertiaryLabelColor)
+extension L10n {
+    static func historySaveFailure(_ reason: String) -> String {
+        lang == .ru ? "Не удалось сохранить диктовку в истории. \(reason)" : "Could not save this transcript to history. \(reason)"
+    }
+
+    static func historyCount(_ count: Int) -> String {
+        lang == .ru ? "Записей: \(count)" : "Transcripts: \(count)"
+    }
+    static var historyEmpty: String { lang == .ru ? "Записей пока нет" : "No transcripts yet" }
+    static var historyReadyToSave: String {
+        lang == .ru ? "Здесь появится следующая диктовка." : "Your next dictation will appear here."
+    }
+    static var historyDisabled: String {
+        lang == .ru ? "Включите сохранение истории в настройках приватности." : "Enable history in Privacy settings."
+    }
+    static var historyReload: String { lang == .ru ? "Обновить" : "Reload" }
+    static var historyCopy: String { lang == .ru ? "Скопировать" : "Copy" }
+    static var historyCopyFailure: String { lang == .ru ? "Не удалось записать текст в буфер обмена." : "Could not write to the clipboard." }
+    static func historyProcessed(_ model: String, _ preset: String) -> String {
+        lang == .ru ? "Обработка: \(model) (\(preset))" : "Processed with \(model) (\(preset))"
+    }
+    static func historyProcessingFailure(_ reason: String?) -> String {
+        let message = lang == .ru ? "Ошибка обработки" : "Post-processing failed"
+        return reason.map { "\(message): \($0)" } ?? message
+    }
+    static var historyClearAll: String { lang == .ru ? "Очистить историю…" : "Clear history…" }
+    static var historyClearTitle: String { lang == .ru ? "Удалить все сохранённые диктовки?" : "Delete all saved transcripts?" }
+    static var historyCancel: String { lang == .ru ? "Отмена" : "Cancel" }
+    static var historyClearExplanation: String {
+        lang == .ru ? "Зашифрованный файл истории будет удалён. Отменить удаление нельзя. Ключ в Связке ключей сохранится." :
+            "This permanently deletes the encrypted transcript file. The encryption key stays in your Keychain."
+    }
+    private static var historyKeyRecovery: String {
+        let item = "\(Keychain.defaultService) / \(Keychain.historyAccount)"
+        return lang == .ru
+            ? "Разблокируйте локальную связку «Вход» и проверьте запись \(item). Для чтения сохранённой истории нужен исходный 32-байтовый ключ. Если он утрачен, расшифровать файл невозможно. После восстановления исходного ключа нажмите «Обновить»."
+            : "Unlock your local login keychain and check the item \(item). Reading saved history requires the original 32-byte key. If it is lost, the file cannot be decrypted. After restoring the original key, click Reload."
+    }
+    static var historyMissingKey: String {
+        (lang == .ru ? "Ключ сохранённой истории отсутствует. " : "The key for the saved history is missing. ") + historyKeyRecovery
+    }
+    static var historyInvalidKey: String {
+        (lang == .ru ? "Ключ истории повреждён. " : "The history key is invalid. ") + historyKeyRecovery
+    }
+    static var historyDecryptionFailed: String {
+        (lang == .ru ? "Не удалось расшифровать историю. Проверьте, что файл истории цел и соответствует ключу. " :
+            "Could not decrypt history. Check that the history file is intact and matches the key. ") + historyKeyRecovery
+    }
+    static func historyKeychainUnavailable(_ reason: String) -> String {
+        lang == .ru ? "Связка ключей недоступна. Разблокируйте локальную связку «Вход» и нажмите «Обновить». \(reason)" :
+            "Could not access Keychain. Unlock your local login keychain and click Reload. \(reason)"
+    }
+    static func historyDecodingFailed(_ reason: String) -> String {
+        lang == .ru ? "Не удалось прочитать формат сохранённой истории. \(reason)" : "Could not decode stored history. \(reason)"
     }
 }

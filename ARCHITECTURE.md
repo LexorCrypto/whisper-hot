@@ -10,8 +10,7 @@ URLSession, полноценное главное окно и защита от 
 Три SwiftPM target:
 `WhisperHotLib` (library), `WhisperHot` (thin executable),
 `WhisperHotTests` (unit tests с @testable import). AppKit — основная оболочка,
-SwiftUI живёт внутри Main Window, Settings, Onboarding, History и
-recording indicator через `NSHostingView`.
+SwiftUI формирует содержимое единственного главного окна и плавающего индикатора записи.
 
 Платформенный статус: текущая реализация macOS-only. Windows-порт
 зафиксирован как отдельное направление в
@@ -25,7 +24,9 @@ recording indicator через `NSHostingView`.
 
 Запись и локальный повтор используют один маршрут распознавания. После словарных замен результат направляется в локальный текстовый редактор, если он включён, затем в историю согласно настройкам и в буфер обмена текущего Mac. При разрешённой автовставке текст получает активное приложение.
 
-Сетевые классы и диаграммы прежних выпусков сохранены ниже для чтения истории. Решение ADR-020 исключило их из конвейера диктовки.
+Диаграмма прежней сетевой обработки сохранена ниже для чтения истории. Текущий локальный маршрут определён в ADR-020.
+
+Во время распознавания меню и экран «Диктовка» позволяют отменить задачу. Контроллер сохраняет текущий WAV для локального повтора и отбрасывает запоздалый результат отменённой задачи. Повтор копирует готовый текст в буфер текущего Mac.
 
 ## Почему AppKit, а не MenuBarExtra
 
@@ -36,7 +37,7 @@ settings scene. Ревизия перешла на AppKit `NSStatusItem`, пот
    специфичными флагами `collectionBehavior` (`canJoinAllSpaces`,
    `stationary`, `fullScreenAuxiliary`). MenuBarExtra не даёт
    такого уровня контроля над окнами.
-2. Main Window, Settings и Onboarding должны уметь возвращать фокус на
+2. Главное окно должно уметь возвращать фокус на
    приложение, в которое ты диктовал. Для этого нужен ручной захват
    `previousApp = NSWorkspace.shared.frontmostApplication` и явный
    `.activate(options: [])` перед записью или на close. SwiftUI scenes
@@ -51,95 +52,16 @@ SwiftUI всё равно используется для всего реаль�
 
 ## Карта модулей
 
-```
-Sources/WhisperHot/
-├── WhisperHotApp.swift           @main entry point; регистрирует defaults
-├── AppDelegate.swift             NSApplication lifecycle; retention hooks
-├── MenuBarController.swift       Status item, state machine, фабрика провайдеров
-│
-├── Audio/
-│   ├── AudioError.swift
-│   ├── AudioRecorder.swift       AVAudioEngine → 16 kHz mono PCM WAV
-│   └── SoundPlayer.swift         Custom AIFF из bundle, fallback на системные
-│
-├── ContextRouter/
-│   ├── ContextRule.swift          Модель правила (bundleID → preset)
-│   └── ContextRouter.swift        Маршрутизатор: target app → PostProcessingPreset
-│
-├── Hotkey/
-│   ├── HotkeyManager.swift       Carbon RegisterEventHotKey (⌥⌘5 + ⌥⌘⇧5 raw)
-│   ├── HotkeyRecorder.swift      SwiftUI recorder для кастомного хоткея
-│   └── FnKeyMonitor.swift        CGEventTap на maskSecondaryFn (opt-in)
-│
-├── Transcription/
-│   ├── TranscriptionService.swift  Протокол + TranscriptionOptions + result
-│   ├── TranscriptionCoordinator.swift  Pipeline: provider → fallback → replace → post-process
-│   ├── FallbackTranscriptionService.swift  Offline fallback wrapper
-│   ├── WordReplacement.swift      Словарь замен (коммит→commit и т.д.)
-│   ├── TranscriptionError.swift
-│   └── Providers/
-│       ├── OpenAICompatibleSTTProvider.swift  OpenAI + Groq
-│       ├── OpenRouterAudioProvider.swift       Chat completions with audio
-│       └── LocalWhisperProvider.swift          whisper.cpp subprocess
-│
-├── PostProcessing/
-│   ├── PostProcessingPreset.swift  Cleanup, email, Slack, technical, ...
-│   ├── LLMPostProcessor.swift      /chat/completions (OpenRouter/OpenAI/Groq/custom)
-│   └── LocalLLMProcessor.swift    llama-cli subprocess (полностью офлайн)
-│
-├── Paste/
-│   └── PasteService.swift        Pasteboard write + guarded CGEventPost
-│
-├── Permissions/
-│   ├── PermissionsCoordinator.swift  Mic, AX, Input Monitoring
-│   └── OnboardingWindowController.swift  First-run window
-│
-├── Settings/
-│   ├── Preferences.swift         UserDefaults ключи + типизированные accessors
-│   └── SettingsView.swift        SwiftUI settings sections; standalone sidebar + embedded main-window mode
-│
-├── SettingsWindowController.swift  NSWindow host для SettingsView
-├── MainWindow/
-│   └── MainWindowController.swift  Dock window shell: Dashboard, settings sections, History, Setup
-│
-├── Indicator/
-│   ├── IndicatorController.swift   NSPanel owner; читает Preferences, мапит 2 стиля
-│   ├── IndicatorViewModel.swift    20 Hz RMS + elapsed + destination publisher
-│   ├── MinimalIndicatorView.swift  Компактная капсула: dot + 5-bar wave + timer + "→ цель"
-│   └── MediumIndicatorView.swift   Средняя панель: dot + 20-bar RMS wave + timer + "→ цель"
-│
-├── LocalSetup/
-│   ├── WhisperInstaller.swift    One-click brew install + model download
-│   └── UpdateChecker.swift       GitHub Releases API, semver compare
-│
-├── Localization/
-│   └── L10n.swift                Русский/английский UI, переключатель в Settings
-│
-├── Keychain/
-│   └── Keychain.swift            String + Data API, не-синкаемые items
-│
-├── History/
-│   ├── TranscriptRecord.swift    Плоский Codable model
-│   ├── HistoryStore.swift        AES-GCM файл + key orphan guard
-│   └── HistoryWindowController.swift  SwiftUI List через NSHostingView
-│
-├── LaunchAtLogin/
-│   └── LaunchAtLoginController.swift  SMAppService.mainApp wrapper
-│
-├── Concurrency/
-│   └── DataBuffer.swift            Thread-safe NSLock-guarded byte accumulator
-│                                   (shared by всех subprocess pipe drain handlers)
-│
-├── Networking/
-│   ├── Endpoints.swift             Single source of truth для HTTP-эндпоинтов
-│   │                               (OpenAI/OpenRouter/Groq/PolzaAI, stt + chat)
-│   └── HTTPClient.swift            Shared ephemeral URLSession для всех cloud
-│                                   провайдеров; `timeoutIntervalForResource = 180s`,
-│                                   `waitsForConnectivity = false` (ADR-015)
-│
-└── Privacy/
-    └── AudioRetentionSweeper.swift    Startup sweep + shutdown wipe
-```
+| Область | Основные модули и обязанности |
+|---|---|
+| Оболочка приложения | `Sources/WhisperHotApp/main.swift` запускает AppKit. `AppDelegate` связывает `MenuBarController` и `MainWindowController`. Пункты меню открывают нужный раздел того же окна. |
+| Главное окно | `MainWindow/`, `Settings/`, `Permissions/` и `History/` отображают «Диктовку», запись, словарь, модель, обработку, клавиши, историю, приватность, разрешения и обновления. |
+| Захват | `Audio/` преобразует вход в PCM WAV 16 кГц, завершает запись и проверяет цифровую тишину. `Hotkey/` обслуживает системный хоткей и экспериментальный Fn. |
+| Индикатор | `Indicator/` показывает уровень, таймер и цель вставки в стилях «Маленький» и «Стандартный». |
+| Распознавание | `Transcription/` запускает локальный whisper.cpp, применяет словарные замены и координирует обработку. |
+| Правка | `PostProcessing/` запускает локальный llama.cpp, если правка включена. `ContextRouter/` выбирает пресет для активного приложения. |
+| Доставка и хранение | `Paste/` записывает результат в буфер текущего Mac и проверяет условия автовставки. `History/` шифрует историю ключом из `Keychain/`. `Privacy/` отвечает за хранение WAV, повтор и сетевые ограничения локальных процессов. |
+| Установка и поддержка | `LocalSetup/` устанавливает Whisper и модель по запросу и проверяет версию. `Localization/`, `Concurrency/` и `LaunchAtLogin/` отвечают за строки интерфейса, вывод дочерних процессов и запуск при входе. |
 
 ## Историческая диаграмма одной записи до ADR-020
 
@@ -296,18 +218,9 @@ observer'ов. Объекты провайдеров дёшевы в созда�
 Плоские nullable поля лучше переживают добавление кейсов,
 переименования и миграции формата, чем sealed-enum Codable blob.
 
-### Audio retention задан приложением, не провайдером
+### Хранение записей
 
-`OpenAICompatibleSTTProvider` принимает `maxAudioBytes` в init.
-И OpenAI, и Groq сейчас уходят на 25 MB — это hard limit OpenAI и
-предел free tier Groq. Dev tier Groq выше (100 MB + URL upload для
-больших файлов), но default остаётся консервативным.
-`OpenRouterAudioProvider` ограничен 8 MB потому что OpenRouter не
-публикует ceiling и возвращает 413 на oversized chat requests.
-
-Cap бросает `TranscriptionError.audioFileTooLarge` ДО какого-либо
-base64 encoding или сборки multipart. Fail fast, не трать CPU на
-загрузки, которые провайдер отклонит.
+Политика приватности определяет, когда удалить WAV после распознавания. При неудаче последнюю доступную запись можно повторить локально из меню. Очистка и срок хранения применяются к сохранённому файлу. История транскриптов включается отдельно.
 
 ### Carbon fallback остаётся живым пока Fn пытается стартовать
 
@@ -383,13 +296,7 @@ Apple-issued `Developer ID Application: ... (TEAMID)`, а подпись
 для `notarytool` хранятся в Keychain профилем `WhisperHotNotary`,
 который создаётся интерактивным `scripts/setup-notary-profile.sh`.
 
-В 0.7.1 была попытка repair'ить старые Keychain item ACL через
-`kSecAttrAccess`; на живых user items это могло вызвать повторяющийся
-macOS prompt-loop. 0.7.2 откатывает этот путь полностью. Главное окно
-не читает API key при запуске и по 0.75s UI timer: provider readiness
-для cloud-провайдеров показывается без touching Keychain. Реальное
-чтение ключа остаётся только на явных путях, где secret действительно
-нужен: Providers/Settings и transcription pipeline.
+Историческая попытка изменить ACL старых записей Keychain приведена в ADR-017 и ADR-018. В действующем приложении Keychain хранит ключ шифрования истории. Модели Whisper и llama открываются по локальным путям.
 
 Два макОС-specific gotchas зашиты в комментарии
 `scripts/create-signing-identity.sh` шаг [2/7]:

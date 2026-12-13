@@ -13,6 +13,8 @@
 
 Упоминания выбора сетевого STT/LLM, передачи на внешний endpoint, ключей сервисов и автоматического перехода из облака в офлайн ниже описывают прежние версии. Режимы, требования и критерии приёмки с таким поведением заменены решением ADR-020. [Журнал решений](decisions.md#adr-020--голос-и-текст-диктовки-остаются-на-mac).
 
+В 0.12.0 из приложения удалены сетевые STT/LLM-адаптеры, облачный fallback и интерфейсы API-ключей. Ссылки на них и старые тесты в исторических таблицах описывают предыдущие версии. Диктовка, настройки, история и разрешения используют одно главное окно (SR-PERM-004–006).
+
 ## Как читать этот документ
 
 ### Уровни требований (RFC 2119)
@@ -158,21 +160,13 @@ graph TD
 - **Потокобезопасность.** Lifecycle-методы (`startRecording`/`stopRecording`/`resetAfterWake`) — главный поток (`dispatchPrecondition(.onQueue(.main))`); tap-callback (`processTapBuffer`) — real-time аудио-поток движка; запись на диск — per-session serial `writerQueue` (`DispatchQueue`, qos `.userInitiated`); RMS и session-slot защищены `OSAllocatedUnfairLock` (`AudioRecorder.swift:88-92`).
 - **Зависимости.** `AVFoundation`, `CoreAudio`; владелец — `MenuBarController` (подписывается на `onAutoStop`/`onRecordingError`).
 
-### 3.3 Transcription + Providers
+### 3.3 Локальное распознавание
 
-- **Ответственность.** Единый протокол для 5 взаимозаменяемых STT-провайдеров, офлайн-фоллбек, опциональная гонка по таймауту.
-- **Публичный контракт.** `protocol TranscriptionService: Sendable { func transcribe(audioURL: URL, options: TranscriptionOptions) async throws -> TranscriptionResult }` (`TranscriptionService.swift:64-66`); `TranscriptionOptions { language, prompt, model }`; `TranscriptionResult { text, providerModel, postProcessing, usedOfflineFallback }`; `TranscriptionError` — 11 кейсов (`TranscriptionError.swift:3-14`); `TranscriptionCoordinator: Sendable` struct, `.run(audioURL:options:) async -> Outcome`, `static .fromPreferences(route:recordingTarget:) -> TranscriptionCoordinator` (`TranscriptionCoordinator.swift:11-225`); `FallbackTranscriptionService: TranscriptionService` (`FallbackTranscriptionService.swift:15-155`); `enum Endpoints` — 8 захардкоженных `https://` URL (`Endpoints.swift:7-29`).
-- **Инварианты.** Провайдер выбирается заново на каждый `kickOffTranscription` (SR-STT-002); офлайн-фоллбек срабатывает только на `notConnectedToInternet`/`networkConnectionLost` или явную гонку по таймауту, никогда на 401/403/5xx (ADR-013); local-primary отключает гонку по таймауту (`TranscriptionCoordinator.swift:117-121`).
-- **Потокобезопасность.** `Sendable`-типы; исполняются в `Task.detached(priority: .userInitiated)` вне main; `fromPreferences` — `@MainActor` (снимок `Preferences`/`Keychain` до запуска фоновой задачи).
-- **Зависимости.** `Networking` (`HTTPClient`, `Endpoints`), `Keychain`, `Preferences`, `WordReplacement`, `PostProcessing`, `ContextRouter`.
+`TranscriptionCoordinator` проверяет WAV, передаёт запись локальному whisper.cpp и применяет словарные замены. Повтор из меню использует тот же локальный движок. Ошибки локального процесса возвращаются вызывающей стороне.
 
 ### 3.4 PostProcessing
 
-- **Ответственность.** Опциональная LLM-очистка/переформатирование транскрипта по одному из 6 пресетов, облачно или локально.
-- **Публичный контракт.** `enum PostProcessingPreset` — 6 кейсов + `.systemPrompt(custom:) -> String` (`PostProcessingPreset.swift:6-51`); `struct PostProcessingOptions { preset, customPrompt, model }`; `final class LLMPostProcessor: @unchecked Sendable { func process(text:options:) async throws -> String }` (`LLMPostProcessor.swift:7-108`); `final class LocalLLMProcessor: @unchecked Sendable { func process(text:options:) async throws -> String }` (`LocalLLMProcessor.swift:9-135`); `enum PostProcessingError` — 7 кейсов (`PostProcessingPreset.swift:62-69`); `enum PostProcessingProvider` — 6 кейсов + `.endpoint`/`.keychainAccount`/`.extraHeaders` (`Preferences.swift:460-521`).
-- **Инварианты.** Постобработка всегда получает текст после замен слов, никогда сырой STT (`TranscriptionCoordinator.swift:40-77`); сбой постобработки никогда не блокирует доставку текста; `usedOfflineFallback=true` принудительно пропускает постобработку.
-- **Потокобезопасность.** `@unchecked Sendable`-классы, вызываются из `Task.detached`; HTTP — через `HTTPClient.shared`.
-- **Зависимости.** `Networking`, `Keychain`, `Preferences`, `ContextRouter` (через координатор).
+Необязательный `LocalLLMProcessor` передаёт локальному llama.cpp текст после словарных замен. Пресет выбирается вручную или по активному приложению. При ошибке правки пользователь получает распознанный текст со словарными заменами.
 
 ### 3.5 ContextRouter
 
@@ -200,11 +194,7 @@ graph TD
 
 ### 3.8 Keychain
 
-- **Ответственность.** Единая обёртка над Security framework для 6 именованных секретов.
-- **Публичный контракт.** `enum Keychain { enum Account (6 кейсов), enum KeychainError (3 кейса), static func save(apiKey:account:service:) throws, static func readAPIKey(account:service:) throws -> String, static func delete(account:service:) throws, static func saveData(_:account:service:) throws, static func readData(account:service:) throws -> Data }` (`Keychain.swift:6-153`).
-- **Инварианты.** Каждый item создаётся с `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` + `kSecAttrSynchronizable=false` (`Keychain.swift:107-119` via `ScoutData §3`); сохранение — `SecItemUpdate`, при `errSecItemNotFound` — `SecItemAdd` (`Keychain.swift:81-121`).
-- **Потокобезопасность.** Не помечен `@MainActor`; синхронные блокирующие вызовы Security framework, вызывается либо с main (Settings UI), либо синхронно внутри `Sendable`-closures провайдеров.
-- **Зависимости.** `Security`.
+Keychain хранит ключ шифрования истории на текущем Mac. Операции записи, чтения и удаления этого ключа обслуживают `HistoryStore`.
 
 ### 3.9 Privacy (AudioRetentionSweeper)
 
@@ -230,13 +220,9 @@ graph TD
 - **Потокобезопасность.** `@MainActor`.
 - **Зависимости.** `AppKit` (`NSPanel`, `NSScreen`), `SwiftUI` (`NSHostingView`), `Preferences.indicatorStyle`.
 
-### 3.12 Settings
+### 3.12 Настройки и разрешения
 
-- **Ответственность.** Единственный источник истины для 35 типизированных настроек `UserDefaults` + SwiftUI-поверхность для их редактирования (встроена в главное окно и в отдельное legacy-окно).
-- **Публичный контракт.** `public enum Preferences { enum Key (35 констант String), enum Defaults, static func registerDefaults(), ~30 типизированных static var accessors }` (`Preferences.swift:7-419`); сопутствующие `enum AudioRetention` (5 кейсов), `IndicatorStyle` (2), `PostProcessingProvider` (6), `TranscriptionProvider` (5).
-- **Инварианты.** Каждый accessor имеет безопасный fallback на `Defaults` при отсутствующем/некорректном значении — ни один accessor не может вернуть `nil`/упасть (например `historyMaxEntries` — `raw > 0 ? raw : Defaults.historyMaxEntries`, `Preferences.swift:339-342`); `registerDefaults()` вызывается ровно один раз при старте.
-- **Потокобезопасность.** Чистые вычисляемые свойства над `UserDefaults.standard` (сам по себе потокобезопасен); вызывается и с main (SwiftUI `@AppStorage`), и из `TranscriptionCoordinator.fromPreferences` на `@MainActor`.
-- **Зависимости.** `Foundation.UserDefaults`, `Carbon.HIToolbox` (дефолтные `keyCode`/`modifiers`).
+Главное окно управляет текущим разделом. Пункты меню для истории, разрешений и настроек открывают нужный раздел в этом окне. Словарь доступен отдельным разделом. Локальные пути к бинарникам и моделям задаются в настройках модели и обработки. Keychain используется для ключа шифрования истории.
 
 ### 3.13 Localization
 
@@ -265,7 +251,8 @@ graph TD
 | `recording` | смена устройства, все ретраи миграции исчерпаны (auto-stop) | `idle` | `handleAutoStop()` — partial recording НЕ транскрибируется | `MenuBarController.swift:884-894` |
 | `recording` | `willSleep` | `idle` | `audioRecorder.resetAfterWake()` (неблокирующий) + `resetControllerStateToIdle()`, WAV НЕ удаляется | `MenuBarController.swift:390-399` |
 | `recording` | `didWake`, автомат всё ещё `.recording` (dark-wake fallback) | `idle` | `resetControllerStateToIdle()` | `MenuBarController.swift:439-441` |
-| `transcribing` | любая активация хоткея/меню/Dashboard | `transcribing` (без изменений) | лог «hotkey ignored — transcription in flight», без побочных эффектов | `MenuBarController.swift:777-778` |
+| `transcribing` | Повторное нажатие хоткея | `transcribing` | Распознавание продолжается | `MenuBarController.toggleRecording` |
+| `transcribing` | «Отменить распознавание» в меню или на экране «Диктовка» | `idle` | Задача отменена. WAV сохранён для повтора, запоздалый результат отбрасывается по эпохе. | `MenuBarController.cancelTranscription` |
 | `transcribing` | `deliverTranscriptionResult`, эпоха совпадает, `.success` | `idle` | `finishTranscription(.success)`: paste/copy, done-chime, история (если включена), ретенция WAV | `MenuBarController.swift:944-1014` |
 | `transcribing` | `deliverTranscriptionResult`, эпоха совпадает, `.failure` | `idle` | error-баннер, WAV НЕ удаляется | `MenuBarController.swift:1015-1022` |
 | `transcribing` | `deliverTranscriptionResult`, эпоха НЕ совпадает (устаревший результат) | `transcribing` (без изменений) | результат тихо отброшен | `MenuBarController.swift:944-948` |
@@ -282,7 +269,8 @@ stateDiagram-v2
     recording --> idle: device-switch retries exhausted (auto-stop)
     recording --> idle: willSleep (resetAfterWake, non-blocking)
     recording --> idle: didWake dark-wake fallback
-    transcribing --> transcribing: toggleRecording ignored (in flight)
+    transcribing --> transcribing: hotkey ignored (in flight)
+    transcribing --> idle: user cancels transcription (WAV retained for retry)
     transcribing --> idle: result delivered, epoch matches (success or failure)
     transcribing --> transcribing: result delivered, epoch stale (dropped)
     transcribing --> idle: willSleep (task cancelled, epoch bumped)
@@ -446,7 +434,7 @@ stateDiagram-v2
 | `autoOfflineOnTimeout` | Bool | `false` | Включает race по таймауту cloud→local (только menu bar, нет в SettingsView) |
 | `autoOfflineTimeoutSeconds` | Int | `10` | Порог гонки, 1…3600с (собственного UI-контрола нет) |
 
-Ровно 35 ключей (`Preferences.swift:9-43`, подсчитано построчно). Отдельно, **вне** `Preferences.Key`, существует служебный булев ключ `WhisperHot.hasShownOnboarding` (сырая строка в `OnboardingWindowController`, не типизированный accessor) — флаг «онбординг был закрыт», не пользовательская настройка.
+Таблица фиксирует в том числе исторические настройки. Актуальный набор ключей находится в `Settings/Preferences.swift`. Параметры старой облачной конфигурации больше не участвуют в запуске.
 
 ### 5.5 Пути на диске (сводно)
 
@@ -537,7 +525,7 @@ stateDiagram-v2
 | SR-HK-001 | Приложение **ОБЯЗАНО** регистрировать основной глобальный хоткей через Carbon `RegisterEventHotKey` с дефолтной комбинацией ⌥⌘5 (`kVK_ANSI_5`, `cmdKey\|optionKey`). | `HotkeyManager.swift:18-21,56-107`; `Preferences.swift:67-68`; `decisions.md:47-64` (ADR-003) | §3.1 |
 | SR-HK-002 | Наряду с основным хоткеем **ОБЯЗАНА** регистрироваться raw-output комбинация (та же + Shift), **КРОМЕ** случая, когда пользовательская комбинация уже содержит Shift — тогда raw-хоткей **НЕ** регистрируется. | `HotkeyManager.swift:82-104` | §3.3 |
 | SR-HK-003 | Обработчик хоткея **ОБЯЗАН** вызываться синхронно на главном потоке в том же событийном цикле, что и нажатие клавиши. | `HotkeyManager.swift:24-28`; `decisions.md:53-56` (ADR-003) | §3.1 |
-| SR-HK-004 | Повторная активация хоткея/кнопки/пункта меню **ОБЯЗАНА** переключать автомат по правилу: `idle→recording` (старт), `recording→transcribing` (стоп); активация в `transcribing` **НЕ ДОЛЖНА** иметь побочных эффектов. | `MenuBarController.swift:772-793` | §3.1, AC-1.1–AC-1.3 |
+| SR-HK-004 | Хоткей переключает запись `idle→recording→transcribing`. Во время обработки повторное нажатие хоткея игнорируется. Явная команда отмены в меню или на экране «Диктовка» останавливает распознавание и сохраняет запись для повтора. | `MenuBarController.toggleRecording`, `cancelTranscription` | §3.1, AC-1.1–AC-1.3 |
 | SR-HK-005 | Fn-транспорт и Carbon-транспорт **ВЗАИМОИСКЛЮЧАЮЩИ**: при включении `Preferences.fnKeyEnabled` приложение **ОБЯЗАНО** сначала попытаться запустить `FnKeyMonitor` и снять регистрацию Carbon (`hotkeyManager.unregister()`) **только** при успехе; при неудаче приложение **ОБЯЗАНО** попытаться (заново) зарегистрировать Carbon через `hotkeyManager.register(combo:)`. Гарантии, что Carbon в итоге останется зарегистрированным, код не даёт: `register()` безусловно вызывает `unregister()` первой строкой, и если сам `RegisterEventHotKey` в этой попытке тоже откажет, приложение временно останется без работающего хоткея (залогировано как «failed to register Carbon fallback hotkey»). | `MenuBarController.swift:300-328`; `HotkeyManager.swift:57-107` | §3.12 |
 | SR-HK-006 | При неудачном старте Fn-монитора приложение **ОБЯЗАНО** запускать повторные попытки с интервалом 3с (tolerance 1.0) до успеха или отключения тумблера. | `MenuBarController.swift:458-484` | §3.12, AC-12.4 |
 | SR-HK-007 | Пользовательская комбинация хоткея **ОБЯЗАНА** содержать хотя бы один модификатор из ⌘/⌥/⌃ (Shift-only запрещён) и **НЕ ДОЛЖНА** совпадать с денайлистом из 10 системных комбинаций; список **СЛЕДУЕТ** считать неполным по явному указанию в коде. | `HotkeyRecorder.swift:133-137,228-265` | §3.11, AC-11.2 |
@@ -649,7 +637,7 @@ stateDiagram-v2
 
 | ID | Требование | Заземление | PRD |
 |---|---|---|---|
-| SR-UI-001 | Индикатор **ОБЯЗАН** поддерживать ровно два визуальных стиля — Minimal и Medium; неизвестное/устаревшее сохранённое значение (включая удалённый в 0.9.0 стиль Large) **ОБЯЗАНО** откатываться к `.minimal`. | `Preferences.swift:451-456`; `CHANGELOG.md:123-124` | §3.9, AC-9.4 |
+| SR-UI-001 | Пользователь выбирает один из двух стилей индикатора, «Маленький» или «Стандартный». Сохранённые значения прежних версий остаются совместимыми. | `IndicatorController`, `Preferences` | §3.9 |
 | SR-UI-002 | Индикатор **ОБЯЗАН** оставаться видимым непрерывно между состояниями `recording` и `transcribing`; `showTranscribing()` **ОБЯЗАН** только переключить анимацию и цвет точки, не скрывая панель. | `IndicatorController.swift:46-50`; `MenuBarController.swift:869` | §3.9, AC-9.2 |
 | SR-UI-003 | RMS-уровень звука **ОБЯЗАН** обновляться на UI с частотой 20 Гц в состоянии `recording`; в состоянии `transcribing` RMS **ОБЯЗАН** оставаться на 0, таймер elapsed **ОБЯЗАН** продолжать идти. | `IndicatorViewModel.swift:30,63-67,80-88` | §3.9 |
 | SR-UI-004 | Панель индикатора **ОБЯЗАНА** позиционироваться по верхнему центру видимой области активного экрана с отступом 12 pt и **НЕ ДОЛЖНА** быть перемещаема пользователем (borderless non-activating `NSPanel`). | `IndicatorController.swift:125-137` | §3.9 |
@@ -658,7 +646,7 @@ stateDiagram-v2
 | SR-UI-007 | Интерфейс **ОБЯЗАН** поддерживать ровно два языка — русский (по умолчанию) и английский. В Settings переключение **ОБЯЗАНО** применяться немедленно к элементам, связанным через `@AppStorage(Preferences.Key.appLanguage)` (например к самому переключателю языка). **[ИНФЕРЕНЦИЯ]** Для прочих SwiftUI-поверхностей (Main Window/Setup), которые читают `L10n.*` как обычные статические вычисляемые свойства без собственной привязки к `appLanguage`, немедленное обновление при переключении языка в другом окне не подтверждено — `MainWindowModel` не подписан на изменение `appLanguage` и пересчитывает `body` по другим триггерам (`refresh()`, охватывающему только permission/setup-состояние). | `L10n.swift:3-24`; `Preferences.swift:77`; `SettingsView.swift:81,188-192`; `MainWindow/MainWindowController.swift:92-158,280-282` | §3.13, AC-13.1 |
 | SR-UI-008 | Пункты menu bar **ОБЯЗАНЫ** перечитывать текущий язык при каждом `menuWillOpen`, а **НЕ** мгновенно при смене настройки. | `MenuBarController.swift:655-725` (via `ScoutUX/ScoutPipeline`) | §3.13, AC-13.1 |
 | SR-UI-009 | При повреждённом/недопустимом сохранённом значении языка интерфейса приложение **ОБЯЗАНО** молча откатиться к русскому по умолчанию. | `L10n.swift:3-24` | §3.13, AC-13.3 |
-| SR-UI-010 | Окно Onboarding и окно истории остаются захардкожены на английском независимо от выбранного языка — задокументированный известный пробел покрытия локализации на 0.9.2, а не нормативный дефект. | `OnboardingWindowController.swift:45-217`; `TranscriptHistoryView.swift:25-140` | §3.13, AC-13.2 |
+| SR-UI-010 | История и разрешения показываются как разделы главного окна с названиями на выбранном языке интерфейса. | `MainWindowController`, `L10n` | §3.11, §3.13 |
 | SR-UI-011 | Status-item **ОБЯЗАН** отображать SF Symbol `mic` в состояниях `idle`/`transcribing` и `mic.fill` в `recording`; при недоступности SF Symbol **ОБЯЗАН** быть текстовый fallback («WL» / «● REC»). | `MenuBarController.swift:495-503` | §3.9 |
 | SR-UI-012 | Sticky-баннер ошибки **ОБЯЗАН** очищаться при старте новой записи и при успешной транскрипции без ошибки постобработки; клик по баннеру (`postProcessingErrorTapped`) **ОБЯЗАН** открывать Settings и **НЕ ДОЛЖЕН** сам по себе очищать баннер. Заголовок **ОБЯЗАН** обрезаться до 80 символов, полный текст — доступен через tooltip. | `MenuBarController.swift:799,1028-1044` | §3.5, AC-5.4 |
 
@@ -668,10 +656,10 @@ stateDiagram-v2
 |---|---|---|---|
 | SR-PERM-001 | Запись **ОБЯЗАНА** требовать выданного разрешения Microphone как единственное жёсткое условие старта; при `notDetermined` — запросить системный диалог, при `denied` — показать модальный `NSAlert` с переходом в System Settings, автомат **ОБЯЗАН** остаться в `idle`. | `PermissionsCoordinator.swift:26-35`; `MenuBarController.swift:779-792,1158-1173` | §3.1, AC-1.4; §3.12 |
 | SR-PERM-002 | Accessibility **НЕ ДОЛЖЕН** быть обязательным условием старта записи; его отсутствие **ОБЯЗАНО** деградировать автовставку до «только буфер обмена» (SR-PASTE-003), а **НЕ** блокировать запись. | `PasteService.swift:73-79` | §3.12, AC-12.3 |
-| SR-PERM-003 | Input Monitoring запрашивается двумя независимыми путями: (1) при включении тумблера экспериментального Fn-хоткея в Settings (`onChange` вызывает `requestInputMonitoring()`); (2) кнопкой в постоянно видимой строке Setup (`MainWindowController.openInputMonitoringSettings()`), которая безусловно вызывает `requestInputMonitoring()` независимо от состояния `fnKeyEnabled`. В обоих случаях отказ или отсутствие этого разрешения **НЕ ДОЛЖНЫ** ломать штатный Carbon-хоткей. | `PermissionsCoordinator.swift:53-66`; `FnKeyMonitor.swift:8-16`; `SettingsView.swift:705-712`; `MainWindow/MainWindowController.swift:193-197,557-564` | §3.12, AC-12.4 |
-| SR-PERM-004 | Окно Onboarding **ОБЯЗАНО** опрашивать состояние разрешений каждые 2 секунды, чтобы статус обновлялся без перезапуска приложения. | `OnboardingWindowController.swift:154-171` (via `ScoutUX §4`) | §3.12, AC-12.2 |
-| SR-PERM-005 | Закрытие окна Onboarding **ОБЯЗАНО** безусловно устанавливать `WhisperHot.hasShownOnboarding=true`, независимо от того, все ли разрешения выданы. | `OnboardingWindowController.swift:232-246` | §3.12 |
-| SR-PERM-006 | Автоматический показ Onboarding при первом запуске в production-сборке отключён на уровне кода (`MenuBarController(showsOnboardingAutomatically: false)`); это расхождение с описанием README задокументировано как открытый вопрос (раздел 14), а **НЕ** как дефект. | `AppDelegate.swift:22`; `MenuBarController.swift:162,273-275` | §3.12 |
+| SR-PERM-003 | Input Monitoring запрашивается двумя независимыми путями: (1) при включении тумблера экспериментального Fn-хоткея в Settings (`onChange` вызывает `requestInputMonitoring()`); (2) кнопкой в постоянно видимой строке раздела «Разрешения» (`MainWindowController.openInputMonitoringSettings()`), которая безусловно вызывает `requestInputMonitoring()` независимо от состояния `fnKeyEnabled`. В обоих случаях отказ или отсутствие этого разрешения **НЕ ДОЛЖНЫ** ломать штатный Carbon-хоткей. | `PermissionsCoordinator.swift:53-66`; `FnKeyMonitor.swift:8-16`; `SettingsView.swift:705-712`; `MainWindow/MainWindowController.swift:193-197,557-564` | §3.12, AC-12.4 |
+| SR-PERM-004 | Статус разрешений можно перепроверить в разделе «Разрешения» главного окна после возврата из системных настроек. | `MainWindowController`, `PermissionsCoordinator` | §3.12, AC-12.2 |
+| SR-PERM-005 | Пункт меню разрешений открывает соответствующий раздел того же главного окна. | `MainWindowController`, `MenuBarController` | §3.12 |
+| SR-PERM-006 | При первом запуске открывается главное окно на экране «Диктовка». Разрешения доступны через боковую панель и меню. | `AppDelegate`, `MainWindowController` | §3.12, AC-12.1 |
 | SR-PERM-007 | Глубокие ссылки System Settings **ОБЯЗАНЫ** использовать якорь Ventura+ первым выбором, с откатом на легаси-URL при отказе `NSWorkspace.shared.open`. | `PermissionsCoordinator.swift:82-95` | §3.12 |
 
 ### 7.11 `SR-REL-*` — Сборка, подпись, релиз (11)
@@ -703,7 +691,7 @@ stateDiagram-v2
 | SR-PERF-007 | Retry-таймер для Fn-монитора **ОБЯЗАН** опрашивать готовность каждые 3с (tolerance 1.0) без верхнего предела попыток, пока тумблер включён. | `MenuBarController.swift:458-484` | §3.12 |
 | SR-PERF-008 | Индикатор **ОБЯЗАН** обновлять RMS/таймер с частотой 20 Гц (`tickInterval=1/20с`, `tolerance=tickInterval/2`). | `IndicatorViewModel.swift:30,56` | §3.9 |
 | SR-PERF-009 | Проверка обновлений через GitHub API **ОГРАНИЧЕНА** таймаутом 15с и кэшируется на 3600с (1 час) для непринудительных вызовов. | `UpdateChecker.swift:35,51` | §3.14, AC-14.5 |
-| SR-PERF-010 | Скачанный файл one-click модели `ggml-large-v3-turbo-q8_0.bin` **ОБЯЗАН** быть не менее 700 000 000 байт и **ОБЯЗАН** совпадать с pinned SHA-1 `01bf15bedffe9f39d65c1b6ff9b687ea91f59e0e` (таблица `ggerganov/whisper.cpp`). Несовпадение **ОБЯЗАНО** отклонять файл до перемещения в `modelsDir`. | `WhisperInstaller.swift`; `Endpoints.swift` (`HuggingFace.whisperModel`) | §3.4 |
+| SR-PERF-010 | Скачанный файл модели `ggml-large-v3-turbo-q8_0.bin` должен быть не меньше 700 000 000 байт. Установщик сверяет SHA-1 с `01bf15bedffe9f39d65c1b6ff9b687ea91f59e0e` из таблицы `ggerganov/whisper.cpp` перед перемещением файла в `modelsDir`. URL, размер и контрольная сумма заданы в `LocalWhisperModelArtifact`. | `LocalSetup/WhisperInstaller.swift` | §3.4 |
 
 ---
 
@@ -783,7 +771,7 @@ stateDiagram-v2
 | `.copiedOnlyOwnAppFrontmost` | WhisperHot оказался фронтальным на момент вставки | Текст в буфере | Нет |
 | `.copiedOnlyFocusMismatch(expected:actual:)` | Target завершился либо фокус сменился | Текст в буфере; отдельного видимого сообщения на каждой записи нет (см. раздел 14) | Нет |
 | `.copiedOnlySecureInput` | `IsSecureEventInputEnabled()==true` | Текст в буфере | Нет |
-| `.copiedOnlyNoAccessibility` | `AXIsProcessTrusted()==false` | Текст в буфере; статус виден в Setup | Нет |
+| `.copiedOnlyNoAccessibility` | `AXIsProcessTrusted()==false` | Текст в буфере; статус виден в «Разрешениях» | Нет |
 | `.pasteboardWriteFailed` | `NSPasteboard.setString` вернул `false` | Отдельного видимого предупреждения нет (см. раздел 14) | **Да** — содержимое буфера не гарантировано |
 | `.failed(String)` | `CGEventPost`-синтез не удался (нет source/событий) | Текст в буфере (запись туда уже прошла успешно) | Нет |
 
@@ -819,7 +807,6 @@ stateDiagram-v2
 | Обновления | Таймаут запроса к GitHub API | 15с | `UpdateChecker.swift:51` |
 | Обновления | Кэш непринудительной проверки | 3600с (1 час) | `UpdateChecker.swift:35` |
 | Установка модели | Минимальный валидный размер + SHA-1 | ≥ 700 000 000 байт; SHA-1 `01bf15bedffe9f39d65c1b6ff9b687ea91f59e0e` | `WhisperInstaller.swift` |
-| Онбординг | Частота опроса разрешений | 2с | `OnboardingWindowController.swift` (via `ScoutUX §4`) |
 | Fn-транспорт | Интервал retry-таймера | 3с (tolerance 1.0) | `MenuBarController.swift:458-484` |
 | Индикатор | Частота обновления UI | 20 Гц (tickInterval=1/20с, tolerance=половина интервала) | `IndicatorViewModel.swift:30,56` |
 | Dashboard → запись | Задержка перед стартом после скрытия окна | 150 мс (по данным `ScoutPipeline §2`) | `MainWindowController.swift` (via `ScoutPipeline §2`) |
@@ -835,7 +822,7 @@ WhisperHot обрабатывает потенциально чувствите�
 
 | Угроза | Контрмера | Заземление |
 |---|---|---|
-| Утечка API-ключей из хранилища настроек | Ключи никогда не попадают в `UserDefaults`; только Keychain с device-only accessibility | SR-SEC-001, SR-SEC-002 |
+| Утечка ключа шифрования истории из настроек | Ключ хранится в Keychain текущего Mac | SR-HIST-003 |
 | Утечка транскрипта через незашифрованное хранилище истории | AES-GCM-256 at rest, ключ в Keychain | SR-HIST-003, SR-SEC-006 |
 | Утечка транскрипта/ключа через незащищённый канал (custom PP endpoint) | Только `https` принимается, `http://localhost` явно запрещён | SR-LLM-004, ADR-011 |
 | Случайная автовставка в поле пароля | Blocking-проверка `IsSecureEventInputEnabled()` перед любым синтезом клавиш | SR-PASTE-004 |
@@ -869,7 +856,7 @@ WhisperHot обрабатывает потенциально чувствите�
 
 ### 10.6 Обращение с секретами
 
-Все секреты — исключительно Keychain (SR-SEC-001–SR-SEC-004). Пользователь получает явную обратную связь по каждой Keychain-операции (успех/отсутствие ключа/системная ошибка) — `SettingsView.swift:912-992` (via `ScoutUX §2`). Ни один API-ключ не сериализуется в лог, историю, JSON-настройки или sticky-баннер.
+Ключ шифрования истории хранится в Keychain текущего Mac. Подробности ранних версий, которые работали с ключами облачных сервисов, сохранены в ADR-017 и ADR-018.
 
 ---
 
@@ -877,15 +864,7 @@ WhisperHot обрабатывает потенциально чувствите�
 
 ### 11.1 Источник истины версии
 
-`Resources/Info.plist → CFBundleShortVersionString` — единственный источник истины отображаемой пользователю версии (SR-REL-001, `ARCHITECTURE.md:398-405`). На момент написания все источники синхронизированы на `0.11.0`:
-
-| Файл | Значение | Роль |
-|---|---|---|
-| `Resources/Info.plist` (`CFBundleShortVersionString`) | `0.11.0` | Источник истины (shipping) |
-| `Resources/Info.plist` (`CFBundleVersion`) | `27` | Build number |
-| `VERSION` | `0.11.0` | Tooling-дубль для скриптов сборки/лендинга |
-| `landing/lib/version.ts` (`BUILD_VERSION`) | `0.11.0` | Build-time fallback для лендинга; runtime `VersionSync` компонент подтягивает актуальную версию с GitHub Releases поверх этого fallback |
-| `CHANGELOG.md` (верхняя секция) | `## [0.11.0] — 2026-12-03` | Публичная история релиза |
+`CFBundleShortVersionString` и `CFBundleVersion` задают версию и номер сборки приложения в `Resources/Info.plist`. Ту же версию выпуска используют `VERSION`, верхняя запись в `CHANGELOG.md` и `landing/lib/version.ts`. Лендинг может получить опубликованную версию через GitHub Releases.
 
 ### 11.2 `build.sh` — нормативная процедура
 
@@ -942,7 +921,7 @@ WhisperHot обрабатывает потенциально чувствите�
 - **HTTP-контракт облачных провайдеров (SR-STT-003–SR-STT-007, SR-LLM-011).** Ни один из 6 текущих тестовых файлов не использует `URLProtocol`-мок против `OpenAICompatibleSTTProvider`/`OpenRouterAudioProvider`/`LLMPostProcessor` — multipart-тело, коды ошибок, размерные лимиты не покрыты автотестами (`TECH_DEBT_AUDIT.md:55` F020, статус не изменился к 0.9.2).
 - **Шесть guard-ветвей `PasteService` (SR-PASTE-003).** `AXIsProcessTrusted`, `IsSecureEventInputEnabled`, `NSWorkspace.frontmostApplication` и `CGEventPost` не мокируемы напрямую без рефакторинга на инъекцию зависимостей — untested (`TECH_DEBT_AUDIT.md:56` F021).
 - **Ретенция аудио (`AudioRetentionSweeper`, SR-SEC-007–SR-SEC-009).** Нет отдельного тестового файла для sweep-по-возрасту, защиты активной записи, ручного wipe, `.untilQuit`/force-quit recovery.
-- **Онбординг/разрешения (SR-PERM-\*).** TCC-состояния (`AVCaptureDevice.authorizationStatus`, `AXIsProcessTrusted`, `IOHIDCheckAccess`) читают реальное системное состояние — не изолируются в юнит-тестах.
+- **Первый запуск и разрешения (SR-PERM-\*).** TCC-состояния (`AVCaptureDevice.authorizationStatus`, `AXIsProcessTrusted`, `IOHIDCheckAccess`) читают реальное системное состояние — не изолируются в юнит-тестах.
 - **UI/визуальный слой** (индикатор, Settings-формы, история, локализация) — SwiftUI views не покрыты тестовым таргетом; проверяются визуально при релизном smoke pass.
 - **Сборка и релиз** (`build.sh`, `build-dmg.sh`, нотаризация) — не входят в `swift test`; проверяются вручную по чеклисту (`spctl -a -t open`, `xcrun stapler validate`, задокументировано в `CHANGELOG.md:167-170` для 0.8.1).
 
@@ -977,7 +956,7 @@ WhisperHot обрабатывает потенциально чувствите�
 | §3.9 Индикатор записи | SR-UI-001–006,011; SR-PERF-008 | AC-9.1–AC-9.4 | Не покрыто автотестами (SwiftUI view, нет тестового таргета для UI); проверено визуально вручную |
 | §3.10 История транскриптов | SR-HIST-001–009; SR-SEC-006 | AC-10.1–AC-10.5 | Частично: `HistoryStoreTests.swift` (10 тестов) + `KeychainTests.swift` (11 тестов, слой ключа шифрования) покрывают round-trip/orphan/prune/clear на уровне `HistoryStore`; ни один тест не исполняет gate `Preferences.historyEnabled` (он живёт в `MenuBarController`, вне тестового таргета), и `testClearRemovesFileAndRecords` не проверяет, что Keychain-ключ шифрования переживает `clear()` (SR-HIST-007) |
 | §3.11 Настройки и управление ключами | SR-SEC-001–004,014; SR-HK-007,008 | AC-11.1–AC-11.4 | Частично: `KeychainTests.swift` (11 тестов) покрывает Keychain-контракт; UI-слой Settings/`HotkeyRecorder` (SwiftUI, денайлист комбинаций) — не покрыт автотестами |
-| §3.12 Онбординг и разрешения | SR-PERM-001–007; SR-HK-005,006,009; SR-PERF-007 | AC-12.1–AC-12.4 | Не покрыто автотестами (TCC-состояния не мокируемы без рефакторинга); проверено вручную на реальных разрешениях |
+| §3.12 Первый запуск и разрешения | SR-PERM-001–007; SR-HK-005,006,009; SR-PERF-007 | AC-12.1–AC-12.4 | Статусы TCC и переходы из системных настроек проверяются вручную на Mac |
 | §3.13 Локализация | SR-UI-007–010 | AC-13.1–AC-13.3 | Не покрыто автотестами (нет теста на покрытие ключей `L10n`/fallback-логику); проверено визуальной ручной сверкой ru/en |
 | §3.14 Установка, подпись и обновления | SR-REL-001–011; SR-PERF-009,010 | AC-14.1–AC-14.5 | Не покрыто `swift test`; проверено вручную по релизному чеклисту (`spctl -a -t open`, `xcrun stapler validate` — задокументировано в `CHANGELOG.md:167-170` для 0.8.1) |
 | §3.15 Приватность и хранение данных | SR-SEC-001–014; SR-PERF-006 | AC-15.1–AC-15.5 | Частично: шифрование истории/Keychain покрыто (`HistoryStoreTests`, `KeychainTests`); ретенция аудио (`AudioRetentionSweeper`) — без отдельного тестового файла |
@@ -1004,7 +983,6 @@ WhisperHot обрабатывает потенциально чувствите�
 | 10 | Нужна ли UI-подсказка о том, что пустое поле «на» в правиле замены слов удаляет совпадённый текст (SR-STT-013) | `PRD.md §3.7`, таблица исключений | UX-решение |
 | 11 | Нужно ли довести видимое сообщение о `.copiedOnlyFocusMismatch` до соответствия обещанию README о «строке меню, объясняющей каждый paste guard failure» — текущий единственный call site только логирует исход в `NSLog` (`MenuBarController.swift:967-969`) | `PRD.md §3.8`, таблица исключений; `README.md:133-136` | Либо привести README в соответствие коду, либо реализовать обещанный UI — решение продукта |
 | 12 | Нужно ли отдельное видимое предупреждение при `.pasteboardWriteFailed` (единственный исход §8.6, где текст реально может быть потерян) | `PRD.md §3.8`, таблица исключений | UX-решение — сейчас наивысший риск тихой потери текста во всей системе |
-| 13 | Целевое поведение автопоказа Onboarding на первом запуске — README описывает автопоказ, production-код явно его отключает (`showsOnboardingAutomatically: false`), расхождение не задокументировано отдельным ADR | `PRD.md §3.12`; `README.md:104-115` vs `AppDelegate.swift:22`; SR-PERM-006 | Нужно явное решение + либо правка README, либо новый ADR, фиксирующий текущее поведение как целевое |
 | 14 | Windows-порт: сроки не зафиксированы, план принят (ADR-016) | `PRD.md §7`; `docs/windows-support-plan.md:1-19` | Планирование вне SPEC/PRD |
 | 15 | Приоритизация backlog Issue `#4` (cancellation subprocess, MenuBar state-machine тесты, split `SettingsView`/`MenuBarController`) | `PRD.md §7,§8`; `TECH_DEBT_AUDIT.md` F005/F006 | GitHub Issue `#4` |
 | 16 | Преемственность/bus factor (единственный разработчик, personal build без формального SLA) | `PRD.md §8` | Не описано в репозитории — организационное решение вне SPEC |

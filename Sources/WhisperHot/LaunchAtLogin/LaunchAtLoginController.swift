@@ -41,15 +41,15 @@ enum LaunchAtLoginController {
     static var statusDescription: String {
         switch status {
         case .notRegistered:
-            return "Not registered — toggle on to enable."
+            return ""
         case .enabled:
-            return "Enabled."
+            return ""
         case .requiresApproval:
-            return "Pending approval in System Settings → General → Login Items."
+            return L10n.loginPending
         case .notFound:
-            return "Not found — macOS cannot manage this copy of WhisperHot as a login item. Move the app to a stable install path (for example /Applications) and try again."
+            return L10n.loginNotFound
         @unknown default:
-            return "Unknown launch-at-login state."
+            return L10n.loginUnknown
         }
     }
 
@@ -61,6 +61,6 @@ enum LaunchAtLoginController {
         // SMAppService throws NSError with a descriptive `localizedDescription`
         // even when the underlying code is in ServiceManagement's own
         // domain. Prefix it so the caption makes the failure obvious.
-        return "Failed: \(ns.localizedDescription) (code \(ns.code))"
+        return "\(ns.localizedDescription) (\(ns.code))"
     }
 }

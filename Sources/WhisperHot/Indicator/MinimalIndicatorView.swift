@@ -1,12 +1,5 @@
 import SwiftUI
 
-/// Most minimal recording indicator style: a compact dark-glass capsule with
-/// a pulsing status dot, a tiny 5-bar gradient waveform that echoes the
-/// 5-bar app logo, a small mm:ss timer, and the paste destination.
-///
-///  ┌────────────────────────────┐
-///  │  🔴 ▁▃▅▃▁ 00:04 → Hermes    │
-///  └────────────────────────────┘
 struct MinimalIndicatorView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var viewModel: IndicatorViewModel
@@ -71,10 +64,10 @@ struct MinimalIndicatorView: View {
         let barWidth = max((size.width - totalSpacing) / CGFloat(barCount), 1)
         let maxBarHeight = size.height
         let midY = size.height / 2
-        let level = CGFloat(min(max(viewModel.rms * 5, 0), 1))
+        let level = CGFloat(viewModel.level)
         let phase = reduceMotion ? 0 : viewModel.elapsed * 3.5
         for i in 0..<barCount {
-            let wave = sin(phase + Double(i) * 0.55) * 0.5 + 0.5
+            let wave = sin(phase + Double(i) * 0.9) * 0.35 + 0.65
             let heightFrac = max(level * CGFloat(wave), 0.08)
             let h = heightFrac * maxBarHeight
             let x = CGFloat(i) * (barWidth + barSpacing)

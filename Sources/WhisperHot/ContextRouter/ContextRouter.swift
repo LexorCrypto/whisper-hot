@@ -80,11 +80,9 @@ enum ContextRouter {
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
         var focusedWindow: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &focusedWindow)
-        guard result == .success else { return nil }
-
-        // AXUIElement is a CFTypeRef; the cast always succeeds at runtime
-        // but we guard against nil focusedWindow above via .success check.
-        let window = focusedWindow as! AXUIElement  // safe: guarded by result == .success
+        guard result == .success, let focusedWindow,
+              CFGetTypeID(focusedWindow) == AXUIElementGetTypeID() else { return nil }
+        let window = focusedWindow as! AXUIElement
         var titleValue: CFTypeRef?
         let titleResult = AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &titleValue)
         guard titleResult == .success, let title = titleValue as? String else { return nil }

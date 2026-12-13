@@ -58,20 +58,14 @@ swift build -c release      # компиляция
 
 ## Структура проекта
 
-- `Sources/WhisperHot/` — Swift-код умеренного размера (несколько десятков файлов, порядка 9 тыс. строк; точное число дрейфует почти с каждым коммитом, не полагайтесь на него буквально), library target WhisperHotLib
-- `Sources/WhisperHotApp/` — thin executable (main.swift)
-- `Sources/WhisperHot/MenuBarController.swift` — state machine hub (~1030 строк), menubar items: Provider submenu + Auto-offline toggle (ADR-014) + Settings/History/About; владеет `transcriptionTask` + epoch guard и sleep/wake observers (ADR-015)
-- `Sources/WhisperHot/ContextRouter/` — контекстный роутинг (bundle ID → preset)
-- `Sources/WhisperHot/PostProcessing/` — LLM пост-обработка (4 провайдера)
-- `Sources/WhisperHot/Indicator/` — индикаторы записи (2 стиля: минимальный / средний; таймер + цель авто-вставки)
-- `Sources/WhisperHot/Settings/` — Preferences + SettingsView (sidebar, 5 секций)
-- `Sources/WhisperHot/Localization/` — L10n.swift (русский/английский UI, single source для всех UI-строк)
-- `Sources/WhisperHot/LocalSetup/` — WhisperInstaller + UpdateChecker
-- `Sources/WhisperHot/Concurrency/` — DataBuffer (NSLock-guarded byte accumulator для subprocess pipe drain)
-- `Sources/WhisperHot/Networking/` — Endpoints (single source URLs) + HTTPClient (ephemeral URLSession с bounded `timeoutIntervalForResource = 180s`, ADR-015)
-- `Sources/WhisperHot/Audio/AudioRecorder.swift` — AVAudioEngine wrapper; `ActiveSession` владеет per-session `tapGroup` / `writerQueue` / `id`, чтобы wedged callback из abandoned session не отравлял следующий `stopRecording()` (ADR-015). Метод `resetAfterWake()` — non-blocking teardown для wake-recovery и give-up-пути device switch. Смена аудиоустройства во время записи мигрирует сессию на новый микрофон (successor наследует `audioFile`/`writerQueue`/`tapGroup`), а не останавливает запись; движок пересобирается при смене default input device (ADR-019).
-- `Sources/WhisperHot/Transcription/FallbackTranscriptionService.swift` — offline fallback wrapper, опциональный timeout race (ADR-014)
-- `Tests/WhisperHotTests/` — 6 файлов / 56 тестов: Keychain, HistoryStore (encryption), WordReplacement, ContextRouter, FallbackTranscriptionService, AudioDeviceSwitch (read-only платформенные предпосылки)
+- `Sources/WhisperHot/` — библиотека WhisperHotLib. Точка входа исполняемой программы — `Sources/WhisperHotApp/main.swift`.
+- `MenuBarController.swift` — состояние записи, хоткеи, доставка результата и открытие разделов главного окна.
+- `MainWindow/`, `Settings/`, `Permissions/`, `History/` — единое окно «Диктовка», настройки, разрешения macOS и зашифрованная локальная история.
+- `Audio/` — запись, переключение устройства, завершение WAV и проверка цифровой тишины. `Indicator/` — стили «Маленький» и «Стандартный».
+- `Transcription/` — запуск локального whisper.cpp, словарные замены и координация обработки. `PostProcessing/` и `ContextRouter/` — необязательный локальный llama.cpp, пресеты и выбор стиля по приложению.
+- `Paste/`, `Privacy/`, `Keychain/` — вставка через буфер текущего Mac, политика хранения и ключ шифрования истории.
+- `LocalSetup/` — установка Whisper и модели, проверка версии. `Localization/` — русские и английские строки. `Concurrency/` — буферы вывода дочерних процессов.
+- `Tests/WhisperHotTests/` — тесты конвейера диктовки, аудио, словаря, истории, приватности и контекстных правил.
 - `Resources/Sounds/` — кастомные AIFF звуки
 - `Resources/WhisperHot.icns` — иконка приложения (Voice → Text logo)
 - `docs/logo-concepts/` — design exploration: 6 концептов + showcase HTML

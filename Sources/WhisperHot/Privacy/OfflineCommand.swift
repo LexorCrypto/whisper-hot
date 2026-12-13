@@ -10,12 +10,14 @@ final class OfflineCommand: @unchecked Sendable {
     }
 
     enum Failure: LocalizedError {
-        case exited(Int32, String)
+        case exited(Int32)
+        case outputLimitExceeded
         case emptyOutput
 
         var errorDescription: String? {
             switch self {
-            case .exited(let code, let message): return "Local CLI exited (\(code)): \(message.prefix(300))"
+            case .exited(let code): return "Local command exited with code \(code)."
+            case .outputLimitExceeded: return "Local command output exceeded 16 MiB. Check the executable and try a shorter recording."
             case .emptyOutput: return "Local CLI returned empty output"
             }
         }
@@ -37,8 +39,7 @@ final class OfflineCommand: @unchecked Sendable {
 
     private let process = Process()
     private let stdin: DispatchIO?
-    private let stdout = DataBuffer()
-    private let stderr = DataBuffer()
+    private let stdout = DataBuffer(limit: 16 * 1024 * 1024)
     private let drains = DispatchGroup()
     private var channels: [DispatchIO] = []
     private let exit = DispatchGroup()
@@ -49,7 +50,37 @@ final class OfflineCommand: @unchecked Sendable {
 
     var isRunning: Bool { process.isRunning }
 
-    init(executable: String, arguments: [String], acceptsInput: Bool) throws {
+    /// Serialize shutdown with the short launch step, including an unclaimed
+    /// warm-up process or a child that's being handed to a transcription task.
+    final class Session: @unchecked Sendable {
+        static let shared = Session()
+        private let lock = NSLock()
+        private let children = NSHashTable<OfflineCommand>.weakObjects()
+        private var closed = false
+
+        fileprivate func beginLaunch() throws {
+            lock.lock()
+            if closed {
+                lock.unlock()
+                throw CancellationError()
+            }
+        }
+
+        fileprivate func endLaunch(_ child: OfflineCommand?) {
+            if let child { children.add(child) }
+            lock.unlock()
+        }
+
+        func shutdown() {
+            lock.lock()
+            closed = true
+            let active = children.allObjects
+            lock.unlock()
+            active.forEach { $0.cancel() }
+        }
+    }
+
+    init(executable: String, arguments: [String], acceptsInput: Bool, session: Session = .shared) throws {
         let input = acceptsInput ? Pipe() : nil
         if let handle = input?.fileHandleForWriting {
             guard fcntl(handle.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
@@ -79,11 +110,13 @@ final class OfflineCommand: @unchecked Sendable {
         process.standardOutput = output
         process.standardError = errors
         let exit = self.exit
+        try session.beginLaunch()
         exit.enter()
         process.terminationHandler = { _ in exit.leave() }
         do { try process.run() }
         catch {
             exit.leave()
+            session.endLaunch(nil)
             throw error
         }
         // On macOS Process normally creates a group whose ID is the child
@@ -91,23 +124,35 @@ final class OfflineCommand: @unchecked Sendable {
         let pid = process.processIdentifier
         let actualGroup = getpgid(pid)
         groupID = actualGroup == pid || actualGroup == -1 ? pid : 0
-        channels = [drain(output, into: stdout), drain(errors, into: stderr)]
+        let transcript = readChannel(output)
+        let diagnostics = readChannel(errors)
+        channels = [transcript, diagnostics]
+        drain(transcript, into: stdout)
+        // Custom CLIs may echo input on stderr. Drain without retaining it.
+        drain(diagnostics, into: nil)
+        session.endLaunch(self)
     }
 
-    private func drain(_ pipe: Pipe, into buffer: DataBuffer) -> DispatchIO {
+    private func readChannel(_ pipe: Pipe) -> DispatchIO {
         let handle = pipe.fileHandleForReading
-        let queue = DispatchQueue(label: "WhisperHot.whisper.output", qos: .userInitiated)
-        let channel = DispatchIO(type: .stream, fileDescriptor: handle.fileDescriptor, queue: queue) { _ in
+        let channel = DispatchIO(type: .stream, fileDescriptor: handle.fileDescriptor, queue: .global()) { _ in
             try? handle.close()
         }
+        channel.setLimit(lowWater: 1)
+        channel.setLimit(highWater: 64 * 1024)
+        return channel
+    }
+
+    private func drain(_ channel: DispatchIO, into buffer: DataBuffer?) {
         let drains = self.drains
         drains.enter()
-        channel.setLimit(lowWater: 1)
-        channel.read(offset: 0, length: Int.max, queue: queue) { done, bytes, _ in
-            if let bytes, !bytes.isEmpty { buffer.append(Data(bytes)) }
+        let queue = DispatchQueue(label: "WhisperHot.local-command.read", qos: .userInitiated)
+        channel.read(offset: 0, length: Int.max, queue: queue) { [weak self] done, bytes, _ in
+            if let bytes, !bytes.isEmpty, let buffer, !buffer.append(Data(bytes)) {
+                self?.cancel()
+            }
             if done { drains.leave() }
         }
-        return channel
     }
 
     func cancel() {
@@ -172,9 +217,8 @@ final class OfflineCommand: @unchecked Sendable {
                     }
                 }
                 try Task.checkCancellation()
-                guard process.terminationStatus == 0 else {
-                    throw Failure.exited(process.terminationStatus, String(decoding: stderr.snapshot(), as: UTF8.self))
-                }
+                if stdout.exceededLimit { throw Failure.outputLimitExceeded }
+                guard process.terminationStatus == 0 else { throw Failure.exited(process.terminationStatus) }
                 let text = String(decoding: stdout.snapshot(), as: UTF8.self)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { throw Failure.emptyOutput }
@@ -182,6 +226,9 @@ final class OfflineCommand: @unchecked Sendable {
             } catch {
                 cancel()
                 try Task.checkCancellation()
+                // If stopping a noisy child interrupted a pending stdin write,
+                // preserve the output-limit error rather than reporting EPIPE.
+                if stdout.exceededLimit { throw Failure.outputLimitExceeded }
                 throw error
             }
         } onCancel: {

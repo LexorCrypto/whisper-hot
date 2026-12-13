@@ -24,7 +24,6 @@ final class WhisperInstaller: ObservableObject {
 
     private let modelsDir: URL
     private let defaultModelName = LocalWhisperModelArtifact.fileName
-    private let modelURL = Endpoints.HuggingFace.whisperModel
 
     /// Known Homebrew binary paths (ARM64 + Intel fallback)
     private let brewPaths = [
@@ -41,6 +40,7 @@ final class WhisperInstaller: ObservableObject {
     ]
 
     private var downloadTask: URLSessionDownloadTask?
+    private var downloadID: UUID?
 
     init() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -51,20 +51,13 @@ final class WhisperInstaller: ObservableObject {
     // MARK: - Public
 
     /// Refresh installation status by checking filesystem.
-    func refreshStatus() {
+    private func refreshStatus() {
         if findWhisperBinary() != nil, modelExists() {
-            removeRetiredAutoInstalledModel()
             status = .installed
             syncPreferences(replaceSelection: false)
         } else {
             status = .notInstalled
         }
-    }
-
-    /// Whether local whisper is fully configured and ready to use.
-    var isReady: Bool {
-        if case .installed = status { return true }
-        return false
     }
 
     /// Run full installation: Homebrew install + model download.
@@ -111,8 +104,10 @@ final class WhisperInstaller: ObservableObject {
 
     /// Cancel in-progress download.
     func cancel() {
-        downloadTask?.cancel()
-        downloadTask = nil
+        guard let downloadTask else { return }
+        downloadID = nil
+        downloadTask.cancel()
+        self.downloadTask = nil
         status = .notInstalled
     }
 
@@ -122,7 +117,7 @@ final class WhisperInstaller: ObservableObject {
         brewPaths.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    func findWhisperBinary() -> String? {
+    private func findWhisperBinary() -> String? {
         // Check managed path first, then system Homebrew paths
         whisperPaths.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
@@ -135,7 +130,7 @@ final class WhisperInstaller: ObservableObject {
 
     private func modelExists() -> Bool {
         let path = modelPath().path
-        guard FileManager.default.fileExists(atPath: path) else { return false }
+        guard (try? modelPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return false }
         let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int64) ?? 0
         return size >= LocalWhisperModelArtifact.minimumBytes
     }
@@ -144,7 +139,7 @@ final class WhisperInstaller: ObservableObject {
     /// Custom paths outside `modelsDir` are left alone.
     private func removeRetiredAutoInstalledModel() {
         let retired = modelsDir.appendingPathComponent(LocalWhisperModelArtifact.retiredFileName)
-        guard FileManager.default.fileExists(atPath: retired.path) else { return }
+        guard (try? retired.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return }
         try? FileManager.default.removeItem(at: retired)
     }
 
@@ -181,7 +176,7 @@ final class WhisperInstaller: ObservableObject {
                 let success = proc.terminationStatus == 0
                 if !success {
                     let errData = stderrBuffer.snapshot()
-                    let errStr = String(data: errData, encoding: .utf8) ?? "unknown error"
+                    let errStr = String(decoding: errData, as: UTF8.self)
                     let truncated = errStr.count > 300 ? String(errStr.prefix(300)) + "..." : errStr
                     Task { @MainActor in
                         self.status = .failed(message: "brew install whisper-cpp failed: \(truncated)")
@@ -216,38 +211,35 @@ final class WhisperInstaller: ObservableObject {
 
         let destination = modelPath()
 
-        // Use URLSession delegate for progress
+        let id = UUID()
+        downloadID = id
         return await withCheckedContinuation { continuation in
-            let session = URLSession(
-                configuration: .default,
-                delegate: DownloadDelegate(
-                    destination: destination,
-                    onProgress: { [weak self] progress in
-                        Task { @MainActor in
-                            self?.status = .downloading(progress: progress)
-                        }
-                    },
-                    onComplete: { [weak self] error in
-                        Task { @MainActor in
-                            if let error {
-                                // Don't show .failed for user-initiated cancel
-                                if (error as NSError).code == NSURLErrorCancelled {
-                                    // status already set to .notInstalled by cancel()
-                                } else {
-                                    self?.status = .failed(message: error.localizedDescription)
-                                }
-                                continuation.resume(returning: false)
-                            } else {
-                                continuation.resume(returning: true)
-                            }
-                        }
+            let delegate = DownloadDelegate(
+                destination: destination,
+                onProgress: { [weak self] progress in
+                    Task { @MainActor in
+                        guard let self, self.downloadID == id else { return }
+                        self.status = .downloading(progress: progress)
                     }
-                ),
-                delegateQueue: nil
+                },
+                onComplete: { [weak self] error in
+                    Task { @MainActor in
+                        guard let self, self.downloadID == id else {
+                            continuation.resume(returning: false)
+                            return
+                        }
+                        self.downloadTask = nil
+                        self.downloadID = nil
+                        if let error { self.status = .failed(message: error.localizedDescription) }
+                        continuation.resume(returning: error == nil)
+                    }
+                }
             )
-            let task = session.downloadTask(with: modelURL)
+            let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+            let task = session.downloadTask(with: LocalWhisperModelArtifact.downloadURL)
             self.downloadTask = task
             task.resume()
+            session.finishTasksAndInvalidate()
         }
     }
 
@@ -273,6 +265,9 @@ final class WhisperInstaller: ObservableObject {
 private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate {
     private let destination: URL
     private let onProgress: (Double) -> Void
+    // Delegate callbacks run on a serial queue. Only didCompleteWithError
+    // resumes the continuation, including cancellation during validation.
+    private var downloadResult: Result<Void, Error>?
     private let onComplete: (Error?) -> Void
 
     init(destination: URL, onProgress: @escaping (Double) -> Void, onComplete: @escaping (Error?) -> Void) {
@@ -282,46 +277,19 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate {
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        // Validate HTTP response before moving file
-        if let http = downloadTask.response as? HTTPURLResponse,
-           !(200..<300).contains(http.statusCode) {
-            onComplete(NSError(domain: "WhisperInstaller", code: http.statusCode,
-                               userInfo: [NSLocalizedDescriptionKey: "Download failed: HTTP \(http.statusCode)"]))
-            return
-        }
-
-        // Reject HTML error pages and truncated payloads before the SHA-1 pin.
-        let attrs = try? FileManager.default.attributesOfItem(atPath: location.path)
-        let size = (attrs?[.size] as? Int64) ?? 0
-        if size < LocalWhisperModelArtifact.minimumBytes {
-            onComplete(NSError(domain: "WhisperInstaller", code: -1,
-                               userInfo: [NSLocalizedDescriptionKey: "Downloaded file too small (\(size) bytes), likely corrupt"]))
-            return
-        }
-
-        do {
-            let digest = try LocalWhisperModelArtifact.sha1Hex(of: location)
-            if digest.caseInsensitiveCompare(LocalWhisperModelArtifact.sha1Hex) != .orderedSame {
-                onComplete(NSError(
-                    domain: "WhisperInstaller",
-                    code: -2,
-                    userInfo: [NSLocalizedDescriptionKey: "Model checksum mismatch (got \(digest))"]
-                ))
-                return
-            }
-        } catch {
-            onComplete(error)
-            return
-        }
-
-        do {
+        downloadResult = Result {
+            guard let http = downloadTask.response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
+            let size = try location.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size >= LocalWhisperModelArtifact.minimumBytes,
+                  try LocalWhisperModelArtifact.sha1Hex(of: location) == LocalWhisperModelArtifact.sha1Hex
+            else { throw URLError(.cannotDecodeContentData) }
+            guard downloadTask.state != .canceling else { throw URLError(.cancelled) }
             if FileManager.default.fileExists(atPath: destination.path) {
-                try FileManager.default.removeItem(at: destination)
+                _ = try FileManager.default.replaceItemAt(destination, withItemAt: location)
+            } else {
+                try FileManager.default.moveItem(at: location, to: destination)
             }
-            try FileManager.default.moveItem(at: location, to: destination)
-            onComplete(nil)
-        } catch {
-            onComplete(error)
         }
     }
 
@@ -332,10 +300,11 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error {
-            // Always call onComplete so the continuation is resumed.
-            // The caller checks for cancel and sets .notInstalled instead of .failed.
-            onComplete(error)
+        if let error { onComplete(error); return }
+        switch downloadResult {
+        case .success: onComplete(nil)
+        case .failure(let failure): onComplete(failure)
+        case nil: onComplete(URLError(.cannotCreateFile))
         }
     }
 }
@@ -343,6 +312,7 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate {
 /// Pinned one-click whisper.cpp artifact. SHA-1 matches ggerganov/whisper.cpp model table.
 private enum LocalWhisperModelArtifact {
     static let fileName = "ggml-large-v3-turbo-q8_0.bin"
+    static let downloadURL = URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/\(fileName)")!
     static let retiredFileName = "ggml-base.bin"
     /// Floor under the advertised 834 MiB; HTML error pages fail this before SHA-1.
     static let minimumBytes: Int64 = 700_000_000
