@@ -3,24 +3,21 @@ import { LOCAL_MODELS } from "@/lib/content";
 
 export default function LocalModels() {
   return (
-    <section id="providers" aria-labelledby="local-models-title" className="scroll-mt-[92px] py-24 md:py-32">
-      <div className="container-wh">
-        <Reveal>
-          <h2 id="local-models-title" className="max-w-2xl text-4xl font-semibold tracking-tight md:text-5xl">
-            Модели на твоём Mac
-          </h2>
-          <p className="mt-4 max-w-xl text-lg text-fg-dim">
-            Запись, словарные подсказки и расшифрованный текст обрабатываются на устройстве.
-            Интернет нужен для загрузки выбранных файлов или проверки обновлений.
+    <section id="providers" className="section models">
+      <div className="container-wh grid gap-10 lg:grid-cols-[1.05fr_1.7fr]">
+        <div>
+          <h2>Модели <em>на Mac</em></h2>
+          <p className="mt-5 max-w-sm text-lg">
+            Запись и текст обрабатываются на устройстве. Интернет нужен для скачивания моделей и проверки обновлений.
           </p>
-        </Reveal>
-        <div className="mt-12 grid gap-5 md:grid-cols-2">
-          {LOCAL_MODELS.map((model) => (
-            <Reveal key={model.name}>
-              <article className="card h-full rounded-2xl p-6 md:p-8">
-                <p className="font-mono text-sm text-accent">{model.name}</p>
-                <h3 className="mt-3 text-xl font-semibold tracking-tight">{model.title}</h3>
-                <p className="mt-3 text-fg-dim">{model.text}</p>
+        </div>
+        <div className="grid gap-8 sm:grid-cols-2">
+          {LOCAL_MODELS.map((model, i) => (
+            <Reveal key={model.name} delay={i * 80}>
+              <article className="border-t border-current/40 pt-5">
+                <p className="font-mono text-sm">{model.name}</p>
+                <h3 className="mt-5 text-xl font-semibold tracking-tight">{model.title}</h3>
+                <p className="mt-3">{model.text}</p>
               </article>
             </Reveal>
           ))}

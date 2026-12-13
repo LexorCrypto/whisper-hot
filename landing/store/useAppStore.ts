@@ -25,11 +25,6 @@ export interface AppState {
   /** Sync store with the theme the inline boot script already applied. */
   initTheme: () => void;
 
-  /** Drives the hero "recording" demo (waveform + live transcript). */
-  isRecording: boolean;
-  setRecording: (value: boolean) => void;
-  toggleRecording: () => void;
-
   /** Section id currently in view, used for nav scroll-spy. */
   activeSection: string;
   setActiveSection: (id: string) => void;
@@ -40,7 +35,7 @@ export interface AppState {
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
-  theme: "dark",
+  theme: "light",
   setTheme: (theme) => {
     applyTheme(theme);
     set({ theme });
@@ -52,13 +47,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   initTheme: () => {
     if (typeof document === "undefined") return;
-    const current = (document.documentElement.dataset.theme as Theme) || "dark";
+    const current = (document.documentElement.dataset.theme as Theme) || "light";
     set({ theme: current });
   },
-
-  isRecording: false,
-  setRecording: (value) => set({ isRecording: value }),
-  toggleRecording: () => set((s) => ({ isRecording: !s.isRecording })),
 
   activeSection: "hero",
   setActiveSection: (id) => set({ activeSection: id }),

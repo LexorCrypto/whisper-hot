@@ -47,109 +47,25 @@ const PLATFORM_ICONS: Record<Platform["key"], ReactNode> = {
   intel: <ChipIcon />,
 };
 
-/* ---------- Status badge ---------- */
-
-function CheckIcon() {
-  return (
-    <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M4 12.5l5 5L20 6" />
-    </svg>
-  );
-}
-
-function ClockIcon() {
-  return (
-    <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="8.5" />
-      <path d="M12 7.5v4.7l3.2 2.3" />
-    </svg>
-  );
-}
-
-function DashIcon() {
-  return (
-    <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" aria-hidden="true">
-      <path d="M5 12h14" />
-    </svg>
-  );
-}
-
-const STATUS_STYLE: Record<Platform["status"], { badge: string; icon: ReactNode }> = {
-  shipped: {
-    badge: "border-free/30 bg-free/10 text-free",
-    icon: <CheckIcon />,
-  },
-  planned: {
-    badge: "border-rec-soft/30 bg-rec-soft/10 text-rec-soft",
-    icon: <ClockIcon />,
-  },
-  unsupported: {
-    badge: "border-line bg-surface text-fg-mute",
-    icon: <DashIcon />,
-  },
-};
-
-/* ---------- Section ---------- */
-
 export default function Platforms() {
   return (
-    <section id="platforms" className="scroll-mt-[92px] py-24 md:py-32">
+    <section id="platforms" className="section">
       <div className="container-wh">
-        <Reveal className="mx-auto max-w-2xl text-center">
-          <p className="eyebrow">Платформы</p>
-          <h2 className="mt-3 text-4xl font-semibold tracking-tight md:text-5xl">
-            Где работает WhisperHot
-          </h2>
-          <p className="mt-4 text-lg text-fg-dim">
-            Нативное приложение для macOS уже доступно. Остальные платформы —
-            открытая дорожная карта, а не пустое обещание в README.
-          </p>
-        </Reveal>
-
-        <div className="mt-14 grid gap-5 md:grid-cols-3">
-          {PLATFORMS.map((platform, i) => {
-            const isMac = platform.key === "macos";
-            const status = STATUS_STYLE[platform.status];
-            return (
-              <Reveal key={platform.key} delay={i * 100} className="h-full">
-                <article
-                  className={`card relative flex h-full flex-col gap-6 p-8 transition-transform duration-300 hover:-translate-y-1 ${
-                    isMac
-                      ? "border-accent/40 shadow-[0_0_60px_-18px_var(--accent)] ring-1 ring-accent/15"
-                      : ""
-                  }`}
-                >
-                  {isMac ? (
-                    <span className="absolute right-6 top-6 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-1 text-[11px] font-medium tracking-wide text-accent">
-                      Рекомендуется
-                    </span>
-                  ) : null}
-
-                  <div
-                    className={`flex h-16 w-16 items-center justify-center rounded-2xl border ${
-                      isMac
-                        ? "border-accent/30 bg-accent/10 text-accent"
-                        : "border-line bg-surface-strong text-fg-dim"
-                    }`}
-                  >
-                    {PLATFORM_ICONS[platform.key]}
-                  </div>
-
-                  <div className="flex flex-col gap-3">
-                    <h3 className="text-2xl font-semibold">{platform.name}</h3>
-                    <span
-                      className={`inline-flex w-fit items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${status.badge}`}
-                    >
-                      {status.icon}
-                      {platform.badge}
-                    </span>
-                  </div>
-
-                  <p className="text-sm leading-relaxed text-fg-dim">{platform.detail}</p>
-                </article>
-              </Reveal>
-            );
-          })}
+        <h2>Где работает <em>WhisperHot</em></h2>
+        <div className="mt-10">
+          {PLATFORMS.map((platform, i) => (
+            <Reveal key={platform.key} delay={i * 60}>
+              <article className="platform">
+                <h3 className="flex items-center gap-5 text-2xl font-semibold tracking-tight">
+                  {PLATFORM_ICONS[platform.key]} {platform.name}
+                </h3>
+                <span className={platform.status === "shipped" ? "text-accent" : "text-fg-mute"}>
+                  {platform.badge}
+                </span>
+                <p className="text-fg-dim">{platform.detail}</p>
+              </article>
+            </Reveal>
+          ))}
         </div>
       </div>
     </section>
