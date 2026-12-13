@@ -83,28 +83,18 @@ function icon(key: FeatureIcon): JSX.Element {
 
 export default function Features() {
   return (
-    <section id="features" className="scroll-mt-[92px] py-24 md:py-32">
+    <section id="features" className="section bg-bg-elev">
       <div className="container-wh">
-        <Reveal>
-          <p className="eyebrow">Возможности</p>
-          <h2 className="mt-3 max-w-2xl text-4xl font-semibold tracking-tight md:text-5xl">
-            Всё, что нужно для диктовки
-          </h2>
-          <p className="mt-4 max-w-xl text-lg text-fg-dim">
-            От нажатия хоткея до готового текста в буфере — каждый шаг продуман
-            под скорость и приватность.
-          </p>
-        </Reveal>
-
-        <div className="mt-12 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <h2>Возможности</h2>
+        <div className="mt-10 grid gap-x-10 md:grid-cols-2">
           {FEATURES.map((feature, i) => (
-            <Reveal key={feature.title} delay={(i % 4) * 90}>
-              <article className="card h-full rounded-2xl p-6 transition hover:-translate-y-1">
-                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-surface-strong text-accent">
-                  {icon(feature.icon)}
+            <Reveal key={feature.title} delay={(i % 2) * 55}>
+              <article className="flex items-start gap-5 border-t border-line-strong py-6 md:gap-7">
+                <div className="mt-1 shrink-0 text-accent">{icon(feature.icon)}</div>
+                <div>
+                  <h3 className="text-xl font-semibold tracking-tight">{feature.title}</h3>
+                  <p className="mt-2 max-w-md text-fg-dim">{feature.text}</p>
                 </div>
-                <h3 className="mt-4 font-semibold text-fg">{feature.title}</h3>
-                <p className="mt-2 text-sm text-fg-dim">{feature.text}</p>
               </article>
             </Reveal>
           ))}

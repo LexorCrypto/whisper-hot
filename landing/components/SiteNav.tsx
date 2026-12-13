@@ -1,38 +1,19 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "@/store/useAppStore";
 import { NAV_LINKS, RELEASES_URL } from "@/lib/content";
 
-/** Five vertical waveform bars, gradient accent → violet. */
 function LogoMark() {
-  const gradId = useId();
-  const bars: Array<{ x: number; h: number }> = [
-    { x: 2, h: 10 },
-    { x: 7, h: 16 },
-    { x: 12, h: 22 },
-    { x: 17, h: 16 },
-    { x: 22, h: 10 },
-  ];
   return (
-    <svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true" className="shrink-0">
+    <svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
       <defs>
-        <linearGradient id={gradId} x1="0" y1="0" x2="1" y2="0.4">
-          <stop offset="0%" stopColor="var(--accent)" />
-          <stop offset="100%" stopColor="var(--violet)" />
+        <linearGradient id="brand-ink" x2="1" y2="0.35">
+          <stop stopColor="var(--blue)" />
+          <stop offset="1" stopColor="var(--lilac)" />
         </linearGradient>
       </defs>
-      {bars.map((bar) => (
-        <rect
-          key={bar.x}
-          x={bar.x}
-          y={(28 - bar.h) / 2}
-          width="3"
-          height={bar.h}
-          rx="1.5"
-          fill={`url(#${gradId})`}
-        />
-      ))}
+      <path d="M3 11v10M9.5 6v20M16 1v30M22.5 6v20M29 11v10" stroke="url(#brand-ink)" strokeWidth="4" />
     </svg>
   );
 }
@@ -66,40 +47,17 @@ function MoonIcon() {
 
 function MenuIcon({ open }: { open: boolean }) {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <line
-        x1="3.5"
-        y1={open ? "6" : "6.5"}
-        x2={open ? "20.5" : "20.5"}
-        y2={open ? "20.5" : "6.5"}
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-        style={{ transformOrigin: "12px 12px", transition: "all 0.2s ease" }}
-        transform={open ? "rotate(45 12 12)" : undefined}
-      />
-      <line
-        x1="3.5"
-        y1="12"
-        x2="20.5"
-        y2="12"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-        style={{ transition: "opacity 0.15s ease" }}
-        opacity={open ? 0 : 1}
-      />
-      <line
-        x1="3.5"
-        y1={open ? "20.5" : "17.5"}
-        x2={open ? "20.5" : "20.5"}
-        y2={open ? "6" : "17.5"}
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-        style={{ transformOrigin: "12px 12px", transition: "all 0.2s ease" }}
-        transform={open ? "rotate(-45 12 12)" : undefined}
-      />
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path d={open ? "M5 5l14 14M19 5 5 19" : "M3 6h18M3 12h18M3 18h18"} />
     </svg>
   );
 }
@@ -109,16 +67,17 @@ export default function SiteNav() {
   const toggleTheme = useAppStore((s) => s.toggleTheme);
   const activeSection = useAppStore((s) => s.activeSection);
   const setActiveSection = useAppStore((s) => s.setActiveSection);
-  const appVersion = useAppStore((s) => s.appVersion);
+  const header = useRef<HTMLElement>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
 
   // Scroll-spy: highlight the nav link for the section currently crossing
   // a thin band near the vertical center of the viewport.
   useEffect(() => {
-    const sections = NAV_LINKS.map((link) => document.getElementById(link.id)).filter(
-      (el): el is HTMLElement => el !== null,
-    );
-    if (sections.length === 0) return;
+    const sections = ["hero", ...NAV_LINKS.map((link) => link.id), "download"]
+      .map((id) => document.getElementById(id))
+      .filter((el): el is HTMLElement => el !== null);
+    if (!sections.length || typeof IntersectionObserver === "undefined") return;
 
     const observer = new IntersectionObserver(
       (entries) => {
@@ -134,25 +93,46 @@ export default function SiteNav() {
     return () => observer.disconnect();
   }, [setActiveSection]);
 
-  // Lock body scroll while the mobile menu is open.
   useEffect(() => {
     if (!menuOpen) return;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMenuOpen(false);
+        menuButton.current?.focus();
+      }
+    };
+    const closeOutsideHeader = (event: Event) => {
+      if (event.target instanceof Node && !header.current?.contains(event.target)) {
+        setMenuOpen(false);
+      }
+    };
+    const desktop = window.matchMedia("(min-width: 64rem)");
+    const close = () => setMenuOpen(false);
+    desktop.addEventListener("change", close);
+    document.addEventListener("keydown", closeOnEscape);
+    document.addEventListener("pointerdown", closeOutsideHeader);
+    document.addEventListener("focusin", closeOutsideHeader);
     return () => {
-      document.body.style.overflow = prev;
+      desktop.removeEventListener("change", close);
+      document.removeEventListener("keydown", closeOnEscape);
+      document.removeEventListener("pointerdown", closeOutsideHeader);
+      document.removeEventListener("focusin", closeOutsideHeader);
     };
   }, [menuOpen]);
 
   const closeMenu = () => setMenuOpen(false);
 
   return (
-    <header className="sticky top-0 z-50 glass border-b border-line">
-      <div className="container-wh flex h-16 items-center justify-between gap-2 sm:gap-4">
-        <a href="#" className="flex shrink-0 items-center gap-2.5" aria-label="WhisperHot — наверх">
+    <header ref={header} className="sticky top-0 z-50 glass border-b border-line">
+      <div className="container-wh flex h-[68px] items-center justify-between gap-2 sm:gap-4">
+        <a
+          href="#"
+          onClick={closeMenu}
+          className="flex shrink-0 items-center gap-2.5"
+          aria-label="WhisperHot — наверх"
+        >
           <LogoMark />
-          <span className="text-[15px] font-semibold tracking-tight text-fg">WhisperHot</span>
-          <span className="hidden font-mono text-[11px] text-fg-mute sm:inline">v{appVersion}</span>
+          <span className="text-[21px] font-bold tracking-[-.045em] text-fg">WhisperHot</span>
         </a>
 
         <nav className="hidden items-center gap-1 lg:flex" aria-label="Секции страницы">
@@ -163,8 +143,8 @@ export default function SiteNav() {
                 key={link.id}
                 href={`#${link.id}`}
                 aria-current={active ? "true" : undefined}
-                className={`rounded-lg px-3 py-2 text-[13px] font-medium transition-colors ${
-                  active ? "text-fg" : "text-fg-dim hover:text-fg"
+                className={`px-2.5 py-2 text-sm xl:px-4 font-medium transition-colors ${
+                  active ? "text-accent" : "text-fg-dim hover:text-fg"
                 }`}
               >
                 {link.label}
@@ -178,7 +158,7 @@ export default function SiteNav() {
             type="button"
             onClick={toggleTheme}
             aria-label={theme === "dark" ? "Включить светлую тему" : "Включить тёмную тему"}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-line text-fg-dim transition-colors hover:border-line-strong hover:text-fg"
+            className="flex size-10 items-center justify-center rounded-lg text-fg-dim transition-colors hover:bg-surface-strong hover:text-fg"
           >
             {theme === "dark" ? <SunIcon /> : <MoonIcon />}
           </button>
@@ -187,17 +167,19 @@ export default function SiteNav() {
             href={RELEASES_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="btn btn-primary h-9 rounded-lg px-3 text-[13px] sm:px-4"
+            className="header-download external"
           >
-            Скачать
+            Скачать <span aria-hidden="true">↓</span>
           </a>
 
           <button
             type="button"
+            ref={menuButton}
             onClick={() => setMenuOpen((v) => !v)}
             aria-label={menuOpen ? "Закрыть меню" : "Открыть меню"}
             aria-expanded={menuOpen}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-line text-fg-dim transition-colors hover:border-line-strong hover:text-fg lg:hidden"
+            aria-controls={menuOpen ? "mobile-navigation" : undefined}
+            className="flex size-10 items-center justify-center rounded-lg text-fg-dim transition-colors hover:bg-surface-strong hover:text-fg lg:hidden"
           >
             <MenuIcon open={menuOpen} />
           </button>
@@ -205,7 +187,10 @@ export default function SiteNav() {
       </div>
 
       {menuOpen && (
-        <div className="glass border-t border-line lg:hidden">
+        <div
+          id="mobile-navigation"
+          className="absolute inset-x-0 top-full max-h-[calc(100dvh-69px)] overflow-auto border-y border-line bg-bg shadow-lg lg:hidden"
+        >
           <nav className="container-wh flex flex-col py-2" aria-label="Мобильная навигация">
             {NAV_LINKS.map((link) => {
               const active = activeSection === link.id;
@@ -216,7 +201,7 @@ export default function SiteNav() {
                   onClick={closeMenu}
                   aria-current={active ? "true" : undefined}
                   className={`rounded-lg px-3 py-3 text-[15px] font-medium transition-colors ${
-                    active ? "text-fg" : "text-fg-dim hover:text-fg"
+                    active ? "text-accent" : "text-fg-dim hover:text-fg"
                   }`}
                 >
                   {link.label}
