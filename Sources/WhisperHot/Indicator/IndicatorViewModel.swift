@@ -10,7 +10,6 @@ final class IndicatorViewModel: ObservableObject {
 
     @Published private(set) var rms: Float = 0
     @Published private(set) var elapsed: TimeInterval = 0
-    @Published private(set) var isActive: Bool = false
     @Published private(set) var mode: Mode = .idle
 
     /// Where the finished transcript will land — the localized name of the
@@ -22,7 +21,7 @@ final class IndicatorViewModel: ObservableObject {
     private var timer: Timer?
     /// Exposed for TimelineView-based indicators that compute phase
     /// relative to recording start rather than absolute wall clock.
-    private(set) var startDate: Date?
+    private var startDate: Date?
 
     /// Tick frequency for the UI refresh loop. 20 Hz is smooth enough for a
     /// pulsing dot and a waveform without burning battery. We also set
@@ -42,7 +41,6 @@ final class IndicatorViewModel: ObservableObject {
         startDate = Date()
         rms = 0
         elapsed = 0
-        isActive = true
         mode = .recording
         self.destination = destination
 
@@ -72,15 +70,21 @@ final class IndicatorViewModel: ObservableObject {
         timer?.invalidate()
         timer = nil
         startDate = nil
-        isActive = false
         mode = .idle
         rms = 0
         elapsed = 0
         destination = nil
     }
 
+    /// Map about -60…0 dBFS across the meter. Quiet speech is visible and
+    /// louder voices retain headroom above the old linear cutoff (0.2 RMS).
+    var level: Double {
+        guard rms.isFinite, rms > 0 else { return 0 }
+        return max(0, min(1, (20 * log10(Double(rms)) + 60) / 60))
+    }
+
     var elapsedLabel: String {
-        let seconds = Int(elapsed)
+        let seconds = max(0, Int(elapsed))
         return String(format: "%02d:%02d", seconds / 60, seconds % 60)
     }
 

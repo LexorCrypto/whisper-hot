@@ -40,6 +40,8 @@ final class LocalWhisperProvider: TranscriptionService {
             do {
                 let text = try await child.output(input: .file(audioURL))
                 return TranscriptionResult(text: text, providerModel: model)
+            } catch OfflineCommand.Failure.outputLimitExceeded {
+                throw OfflineCommand.Failure.outputLimitExceeded
             } catch {
                 child.cancel()
                 try Task.checkCancellation()
@@ -57,11 +59,13 @@ final class LocalWhisperProvider: TranscriptionService {
             throw CancellationError()
         } catch OfflineCommand.Failure.emptyOutput {
             throw TranscriptionError.emptyTranscript
-        } catch OfflineCommand.Failure.exited(let code, let message) {
-            throw TranscriptionError.localProcessFailed(exitCode: code, stderr: message)
+        } catch OfflineCommand.Failure.outputLimitExceeded {
+            throw OfflineCommand.Failure.outputLimitExceeded
+        } catch OfflineCommand.Failure.exited(let code) {
+            throw TranscriptionError.localProcessFailed(exitCode: code)
         } catch {
             try Task.checkCancellation()
-            throw TranscriptionError.localProcessFailed(exitCode: -1, stderr: error.localizedDescription)
+            throw TranscriptionError.localExecutionFailed
         }
     }
 

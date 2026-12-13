@@ -14,14 +14,7 @@ enum PostProcessingPreset: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
 
     var displayName: String {
-        switch self {
-        case .cleanup: return "Cleanup (remove fillers, fix punctuation)"
-        case .emailStyle: return "Email style (polite, formal)"
-        case .slackCasual: return "Slack casual"
-        case .technical: return "Technical documentation"
-        case .translateEnglish: return "Translate to English"
-        case .custom: return "Custom prompt"
-        }
+        L10n.presetName(self)
     }
 
     /// The system-level transformation instruction sent to the LLM.
@@ -77,7 +70,10 @@ enum PostProcessingError: LocalizedError {
             }
             return "Local LLM model file not found at \(path)."
         case .localProcessFailed(let error):
-            return error.localizedDescription
+            if let failure = error as? OfflineCommand.Failure {
+                return "llama-cli: \(failure.localizedDescription)"
+            }
+            return "Could not run llama-cli. Check the configured executable and GGUF model in Settings."
         case .emptyResponse:
             return "Post-processing returned an empty response."
         }

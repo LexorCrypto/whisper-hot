@@ -1,13 +1,5 @@
 import SwiftUI
 
-/// Mid-size dark "glass" recording panel: a pulsing status dot, a compact
-/// accent→violet gradient waveform driven by microphone RMS, an mm:ss
-/// elapsed timer, and the paste destination ("→ App") — all inside a
-/// frosted, dark rounded-rect capsule.
-///
-///  ┌──────────────────────────────────────────────┐
-///  │  ●  ▁▂▄▆█▇▅▃▂▁▂▃▅▇█▆  00:05  → Hermes         │
-///  └──────────────────────────────────────────────┘
 struct MediumIndicatorView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var viewModel: IndicatorViewModel
@@ -71,13 +63,13 @@ struct MediumIndicatorView: View {
         let maxBarHeight = size.height
         let midY = size.height / 2
 
-        let level = CGFloat(min(max(viewModel.rms * 5, 0), 1))
+        let level = CGFloat(viewModel.level)
         let speed = 6.0
         let offset = 0.4
 
         for i in 0..<barCount {
             let phase = (reduceMotion ? 0 : viewModel.elapsed * speed) + Double(i) * offset
-            let wave = sin(phase) * 0.5 + 0.5
+            let wave = sin(phase) * 0.35 + 0.65
             let h = max(level * CGFloat(wave), 0.08) * maxBarHeight
             let x = CGFloat(i) * (barWidth + barSpacing)
             let y = midY - h / 2

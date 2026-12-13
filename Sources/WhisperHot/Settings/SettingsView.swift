@@ -3,30 +3,26 @@ import ServiceManagement
 import SwiftUI
 
 extension Notification.Name {
-    /// Refresh reused settings content when its window reopens.
-    static let whisperHotSettingsWillShow = Notification.Name("WhisperHot.settingsWillShow")
-    /// Posted after WhisperHot saves or deletes one of its Keychain entries
-    /// so readiness UI can refresh without polling secrets.
-    static let whisperHotKeychainDidChange = Notification.Name("WhisperHot.keychainDidChange")
+    static let whisperHotDidWipeAudio = Notification.Name("WhisperHot.didWipeAudio")
 }
 
-enum SettingsSection: String, CaseIterable, Identifiable {
+enum SettingsSection: Hashable {
     case recording
-    case providers
+    case speechModel
+    case vocabulary
     case postProcessing
     case hotkey
     case historyPrivacy
     case updates
 
-    var id: String { rawValue }
-
     var label: String {
         switch self {
         case .recording: return L10n.recording
-        case .providers: return L10n.speechModel
+        case .speechModel: return L10n.speechModel
+        case .vocabulary: return L10n.vocabulary
         case .postProcessing: return L10n.postProcessing
         case .hotkey: return L10n.hotkey
-        case .historyPrivacy: return L10n.historyPrivacy
+        case .historyPrivacy: return L10n.mainPrivacySettings
         case .updates: return L10n.sectionUpdates
         }
     }
@@ -34,7 +30,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .recording: return "mic.fill"
-        case .providers: return "waveform"
+        case .speechModel: return "cpu"
+        case .vocabulary: return "character.book.closed"
         case .postProcessing: return "wand.and.stars"
         case .hotkey: return "keyboard"
         case .historyPrivacy: return "lock.shield"
@@ -44,7 +41,10 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 }
 
 struct SettingsView: View {
-    private let embeddedSection: SettingsSection?
+    let section: SettingsSection
+    @ObservedObject var whisperInstaller: WhisperInstaller
+    @ObservedObject var updateChecker: UpdateChecker
+    let activeShortcut: String
 
     @AppStorage(Preferences.Key.localWhisperBinaryPath) private var localBinaryPath: String = ""
     @AppStorage(Preferences.Key.localWhisperModelPath) private var localModelPath: String = ""
@@ -75,70 +75,28 @@ struct SettingsView: View {
     @State private var suppressLaunchAtLoginChange: Bool = false
 
     @State private var contextRules: [ContextRule] = Preferences.contextRules
-    @StateObject private var whisperInstaller = WhisperInstaller()
     @AppStorage(Preferences.Key.vocabularyHints) private var vocabularyHints: String = ""
     @State private var wordReplacements: [WordReplacement] = Preferences.wordReplacements
-    @State private var showManualWhisperPaths = !Preferences.localWhisperBinaryPath.isEmpty || !Preferences.localWhisperModelPath.isEmpty
-    @StateObject private var updateChecker = UpdateChecker()
-
-    @State private var selectedSection: SettingsSection = .recording
-
-    init(embeddedSection: SettingsSection? = nil) {
-        self.embeddedSection = embeddedSection
-        _selectedSection = State(initialValue: embeddedSection ?? (Preferences.isLocalWhisperReady ? .recording : .providers))
-    }
-
-    // MARK: - Body
+    @State private var showManualWhisperPaths = false
+    @State private var confirmRuleReset = false
+    @State private var confirmAudioWipe = false
+    @State private var confirmVocabularyReset = false
 
     var body: some View {
         Group {
-            if let embeddedSection {
-                ScrollView {
-                    detailContent(for: embeddedSection)
-                        .padding(24)
-                        .frame(maxWidth: 760, alignment: .leading)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            } else {
-                NavigationSplitView {
-                    List(SettingsSection.allCases, selection: $selectedSection) { section in
-                        Label(section.label, systemImage: section.icon)
-                            .accessibilityElement(children: .combine)
-                            .accessibilityLabel(section.label)
-                            .tag(section)
-                    }
-                    .listStyle(.sidebar)
-                    .navigationSplitViewColumnWidth(min: 160, ideal: 180, max: 220)
-                } detail: {
-                    ScrollView {
-                        detailContent(for: selectedSection)
-                            .padding()
-                    }
-                }
-                .frame(minWidth: 700, idealWidth: 740, maxWidth: 900,
-                       minHeight: 480, idealHeight: 600, maxHeight: 900)
+            switch section {
+            case .recording: recordingTab
+            case .speechModel: modelTab
+            case .vocabulary: vocabularyTab
+            case .postProcessing: postProcessingTab
+            case .hotkey: hotkeyTab
+            case .historyPrivacy: historyPrivacyTab
+            case .updates: updatesTab
             }
         }
-        .onAppear {
-            contextRules = Preferences.contextRules
+        .onAppear { refreshLaunchAtLoginState() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshLaunchAtLoginState()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .whisperHotSettingsWillShow)) { _ in
-            if embeddedSection == nil, !Preferences.isLocalWhisperReady { selectedSection = .providers }
-            contextRules = Preferences.contextRules
-            refreshLaunchAtLoginState()
-        }
-    }
-
-    @ViewBuilder
-    private func detailContent(for section: SettingsSection) -> some View {
-        switch section {
-        case .recording: recordingTab
-        case .providers: providersTab
-        case .postProcessing: postProcessingTab
-        case .hotkey: hotkeyTab
-        case .historyPrivacy: historyPrivacyTab
-        case .updates: updatesTab
         }
     }
 
@@ -155,23 +113,7 @@ struct SettingsView: View {
             }
 
             Section(L10n.language) {
-                Picker(L10n.language, selection: $language) {
-                    Text("Auto detect").tag(TranscriptionLanguage.auto)
-                    Text("English").tag(TranscriptionLanguage.en)
-                    Text("Русский").tag(TranscriptionLanguage.ru)
-                    Text("Latviski").tag(TranscriptionLanguage.lv)
-                    Text("Deutsch").tag(TranscriptionLanguage.de)
-                    Text("Français").tag(TranscriptionLanguage.fr)
-                    Text("Español").tag(TranscriptionLanguage.es)
-                    Text("Italiano").tag(TranscriptionLanguage.it)
-                    Text("Português").tag(TranscriptionLanguage.pt)
-                    Text("Polski").tag(TranscriptionLanguage.pl)
-                    Text("Türkçe").tag(TranscriptionLanguage.tr)
-                    Text("Українська").tag(TranscriptionLanguage.uk)
-                    Text("日本語").tag(TranscriptionLanguage.ja)
-                    Text("한국어").tag(TranscriptionLanguage.ko)
-                    Text("中文").tag(TranscriptionLanguage.zh)
-                }
+                SpeechLanguagePicker(selection: $language)
                 Text(L10n.languageHint)
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -192,58 +134,6 @@ struct SettingsView: View {
                     }
                 }
                 .pickerStyle(.radioGroup)
-            }
-
-            Section(L10n.technicalVocabulary) {
-                TextField(
-                    L10n.recognitionHints,
-                    text: $vocabularyHints,
-                    prompt: Text("commit, deploy, push, Codex, OpenClaw, Claude, Docker"),
-                    axis: .vertical
-                )
-                .lineLimit(2...4)
-                .textFieldStyle(.roundedBorder)
-                Text(L10n.recognitionHintsHelp)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-
-                // Word replacements
-                ForEach($wordReplacements) { $replacement in
-                    HStack(spacing: 4) {
-                        TextField("от", text: $replacement.from)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(maxWidth: 120)
-                        Image(systemName: "arrow.right")
-                            .foregroundColor(.secondary)
-                            .font(.caption)
-                        TextField("на", text: $replacement.to)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(maxWidth: 120)
-                        Button(role: .destructive) {
-                            wordReplacements.removeAll { $0.id == replacement.id }
-                            Preferences.wordReplacements = wordReplacements
-                        } label: {
-                            Image(systemName: "minus.circle")
-                        }
-                        .buttonStyle(.borderless)
-                    }
-                }
-                .onChange(of: wordReplacements) { _ in
-                    Preferences.wordReplacements = wordReplacements
-                }
-                HStack {
-                    Button(L10n.addReplacement) {
-                        wordReplacements.append(WordReplacement(from: "", to: ""))
-                        Preferences.wordReplacements = wordReplacements
-                    }
-                    Button(L10n.resetToDefaults) {
-                        wordReplacements = WordReplacement.defaults
-                        Preferences.wordReplacements = wordReplacements
-                    }
-                }
-                Text(L10n.wordReplacementsHelp)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
             }
 
             Section(L10n.startup) {
@@ -268,17 +158,75 @@ struct SettingsView: View {
                         }
                         launchAtLoginStatus = failureMessage ?? LaunchAtLoginController.statusDescription
                     }
-                Text(launchAtLoginStatus)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                if !launchAtLoginStatus.isEmpty {
+                    Text(launchAtLoginStatus).font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
         .formStyle(.grouped)
     }
 
-    // MARK: - Tab: Providers
+    private var vocabularyTab: some View {
+        Form {
+            Section(L10n.technicalVocabulary) {
+                TextField(
+                    L10n.recognitionHints,
+                    text: $vocabularyHints,
+                    prompt: Text("commit, deploy, push, Codex, OpenClaw, Claude, Docker"),
+                    axis: .vertical
+                )
+                .lineLimit(2...4)
+                .textFieldStyle(.roundedBorder)
+                Text(L10n.recognitionHintsHelp)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
 
-    private var providersTab: some View {
+                // Word replacements
+                ForEach($wordReplacements) { $replacement in
+                    HStack(spacing: 4) {
+                        TextField(L10n.replaceFrom, text: $replacement.from)
+                            .textFieldStyle(.roundedBorder)
+                        Image(systemName: "arrow.right")
+                            .foregroundColor(.secondary)
+                            .font(.caption)
+                        TextField(L10n.replaceTo, text: $replacement.to)
+                            .textFieldStyle(.roundedBorder)
+                        Button(role: .destructive) {
+                            wordReplacements.removeAll { $0.id == replacement.id }
+                            Preferences.wordReplacements = wordReplacements
+                        } label: {
+                            Image(systemName: "minus.circle").accessibilityLabel(L10n.removeRow)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+                .onChange(of: wordReplacements) { _ in
+                    Preferences.wordReplacements = wordReplacements
+                }
+                HStack {
+                    Button(L10n.addReplacement) {
+                        wordReplacements.append(WordReplacement(from: "", to: ""))
+                        Preferences.wordReplacements = wordReplacements
+                    }
+                    Button(L10n.resetToDefaults) { confirmVocabularyReset = true }
+                }
+                Text(L10n.wordReplacementsHelp)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .confirmationDialog(L10n.confirmReplacementReset, isPresented: $confirmVocabularyReset) {
+            Button(L10n.resetToDefaults, role: .destructive) {
+                wordReplacements = WordReplacement.defaults
+                Preferences.wordReplacements = wordReplacements
+            }
+        }
+    }
+
+    // MARK: - Speech model
+
+    private var modelTab: some View {
         Form {
             localWhisperSection
         }
@@ -326,18 +274,22 @@ struct SettingsView: View {
                             Task { await whisperInstaller.install() }
                         }
                     }
-                case .installing, .downloading:
+                case .installing:
+                    EmptyView()
+                case .downloading:
                     Button(L10n.installerCancel) {
                         whisperInstaller.cancel()
                     }
                 }
             }
 
-            // Manual path overrides (advanced)
-            Toggle(L10n.manualPathConfiguration, isOn: $showManualWhisperPaths)
-                .font(.caption)
+            if Preferences.isLocalWhisperReady {
+                LabeledContent(L10n.model, value: Preferences.currentModel)
+            } else {
+                Text(L10n.localWhisperInstallHelp).font(.callout).foregroundStyle(.secondary)
+            }
 
-            if showManualWhisperPaths {
+            DisclosureGroup(L10n.manualPathConfiguration, isExpanded: $showManualWhisperPaths) {
                 LabeledContent(L10n.binary) {
                     HStack(spacing: 8) {
                         Text(pathDisplay(localBinaryPath))
@@ -366,9 +318,6 @@ struct SettingsView: View {
                 }
             }
 
-            Text(L10n.localWhisperInstallHelp)
-                .font(.caption)
-                .foregroundColor(.secondary)
         }
     }
 
@@ -397,96 +346,96 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
-            }
 
-            Section(L10n.preset) {
-                Picker(L10n.preset, selection: $postProcessingPreset) {
-                    ForEach(PostProcessingPreset.allCases) { preset in
-                        Text(preset.displayName).tag(preset)
+                Section(L10n.preset) {
+                    Picker(L10n.preset, selection: $postProcessingPreset) {
+                        ForEach(PostProcessingPreset.allCases) { preset in
+                            Text(preset.displayName).tag(preset)
+                        }
+                    }
+
+                    if postProcessingPreset == .custom {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(L10n.customSystemPrompt)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            TextEditor(text: $postProcessingCustomPrompt)
+                                .font(.system(size: 12))
+                                .frame(minHeight: 80)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4)
+                                        .stroke(Color.secondary.opacity(0.3), lineWidth: 1)
+                                )
+                        }
                     }
                 }
-                .disabled(!postProcessingEnabled)
 
-                if postProcessingPreset == .custom {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(L10n.customSystemPrompt)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        TextEditor(text: $postProcessingCustomPrompt)
-                            .font(.system(size: 12))
-                            .frame(minHeight: 80)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 4)
-                                    .stroke(Color.secondary.opacity(0.3), lineWidth: 1)
-                            )
-                            .disabled(!postProcessingEnabled)
-                    }
-                }
-            }
-
-            Section(L10n.contextRouting) {
-                Toggle(L10n.contextRoutingToggle, isOn: $contextRoutingEnabled)
-                    .disabled(!postProcessingEnabled)
-                Text(L10n.contextRoutingHint)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-
-                if contextRoutingEnabled && postProcessingEnabled {
-                    ForEach($contextRules) { $rule in
-                        HStack(spacing: 6) {
-                            VStack(alignment: .leading, spacing: 1) {
-                                TextField("Label", text: $rule.label)
-                                    .font(.body)
-                                    .textFieldStyle(.plain)
-                                TextField("Bundle ID", text: $rule.bundleID)
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                                    .textFieldStyle(.plain)
-                            }
-                            .frame(width: 160, alignment: .leading)
-                            Picker("", selection: $rule.presetRawValue) {
-                                ForEach(PostProcessingPreset.allCases) { preset in
-                                    Text(preset.displayName).tag(preset.rawValue)
-                                }
-                            }
-                            .labelsHidden()
-                            if rule.bundleID != "*" {
-                                Button(role: .destructive) {
-                                    contextRules.removeAll { $0.id == rule.id }
-                                    Preferences.contextRules = contextRules
-                                } label: {
-                                    Image(systemName: "minus.circle")
-                                }
-                                .buttonStyle(.borderless)
-                            }
-                        }
-                    }
-                    .onChange(of: contextRules) { _ in
-                        Preferences.contextRules = contextRules
-                    }
-                    HStack(spacing: 8) {
-                        Button(L10n.addRule) {
-                            let newRule = ContextRule(
-                                bundleID: "com.example.app",
-                                label: "New App",
-                                preset: .cleanup
-                            )
-                            // Insert before the "*" fallback rule if it exists
-                            if let fallbackIdx = contextRules.lastIndex(where: { $0.bundleID == "*" }) {
-                                contextRules.insert(newRule, at: fallbackIdx)
-                            } else {
-                                contextRules.append(newRule)
-                            }
-                            Preferences.contextRules = contextRules
-                        }
-                        Button(L10n.resetToDefaults) {
-                            contextRules = ContextRule.defaults
-                            Preferences.contextRules = contextRules
-                        }
-                    }
-                    Text(L10n.bundleIDTip)
+                Section(L10n.contextRouting) {
+                    Toggle(L10n.contextRoutingToggle, isOn: $contextRoutingEnabled)
+                    Text(L10n.contextRoutingHint)
                         .font(.caption)
                         .foregroundColor(.secondary)
+
+                    if contextRoutingEnabled {
+                        ForEach($contextRules) { $rule in
+                            HStack(spacing: 6) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    TextField(L10n.appName, text: $rule.label)
+                                        .font(.body)
+                                        .textFieldStyle(.plain)
+                                    TextField("Bundle ID", text: $rule.bundleID)
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                        .textFieldStyle(.plain)
+                                }
+                                .frame(width: 160, alignment: .leading)
+                                Picker("", selection: $rule.presetRawValue) {
+                                    ForEach(PostProcessingPreset.allCases) { preset in
+                                        Text(preset.displayName).tag(preset.rawValue)
+                                    }
+                                }
+                                .labelsHidden()
+                                if rule.bundleID != "*" {
+                                    Button(role: .destructive) {
+                                        contextRules.removeAll { $0.id == rule.id }
+                                        Preferences.contextRules = contextRules
+                                    } label: {
+                                        Image(systemName: "minus.circle").accessibilityLabel(L10n.removeRow)
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+                        }
+                        .onChange(of: contextRules) { _ in
+                            Preferences.contextRules = contextRules
+                        }
+                        HStack(spacing: 8) {
+                            Button(L10n.addRule) {
+                                let newRule = ContextRule(
+                                    bundleID: "com.example.app",
+                                    label: L10n.appName,
+                                    preset: .cleanup
+                                )
+                                // Insert before the "*" fallback rule if it exists
+                                if let fallbackIdx = contextRules.lastIndex(where: { $0.bundleID == "*" }) {
+                                    contextRules.insert(newRule, at: fallbackIdx)
+                                } else {
+                                    contextRules.append(newRule)
+                                }
+                                Preferences.contextRules = contextRules
+                            }
+                            Button(L10n.resetToDefaults) { confirmRuleReset = true }
+                                .confirmationDialog(L10n.confirmRuleReset, isPresented: $confirmRuleReset) {
+                                    Button(L10n.resetToDefaults, role: .destructive) {
+                                        contextRules = ContextRule.defaults
+                                        Preferences.contextRules = contextRules
+                                    }
+                                }
+                        }
+                        Text(L10n.bundleIDTip)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
                 }
             }
         }
@@ -513,9 +462,8 @@ struct SettingsView: View {
                 }
                 .disabled(fnKeyEnabled)
 
-                Text(fnKeyEnabled
-                     ? "The Fn (🌐) transport is active — the combo above is disabled. Turn off the Fn toggle below to use a regular key combo."
-                     : "Click the field and press a new combo. Requires at least one modifier (⌘/⌥/⌃/⇧). Press ⎋ to cancel.")
+                LabeledContent(L10n.activeShortcut, value: activeShortcut)
+                Text(fnKeyEnabled ? L10n.fnActiveHint : L10n.hotkeyActiveHint)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -534,18 +482,18 @@ struct SettingsView: View {
                 if fnKeyEnabled {
                     VStack(alignment: .leading, spacing: 6) {
                         Label {
-                            Text("macOS reserves Fn for Dictation / Show Emoji / Change Input Source. Open System Settings → Keyboard → \"Press 🌐 key to → Do Nothing\" to avoid duplicate actions.")
+                            Text(L10n.fnSystemHint)
                         } icon: {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundColor(.orange)
                         }
                         Label {
-                            Text("Requires Input Monitoring permission. WhisperHot will need to be relaunched once after you grant it.")
+                            Text(L10n.fnPurpose)
                         } icon: {
                             Image(systemName: "lock.shield")
                                 .foregroundColor(.secondary)
                         }
-                        Button("Open Input Monitoring settings") {
+                        Button(L10n.openInputMonitoring) {
                             PermissionsCoordinator().openInputMonitoringSettings()
                         }
                     }
@@ -566,15 +514,15 @@ struct SettingsView: View {
 
                 Picker(L10n.retention, selection: $historyRetentionDays) {
                     Text(L10n.keepForever).tag(0)
-                    Text("1 day").tag(1)
-                    Text("7 days").tag(7)
-                    Text("30 days").tag(30)
-                    Text("90 days").tag(90)
+                    Text(L10n.days(1)).tag(1)
+                    Text(L10n.days(7)).tag(7)
+                    Text(L10n.days(30)).tag(30)
+                    Text(L10n.days(90)).tag(90)
                 }
                 .disabled(!historyEnabled)
 
                 Stepper(
-                    "Max entries: \(historyMaxEntries)",
+                    "\(L10n.maxEntries) · \(historyMaxEntries)",
                     value: $historyMaxEntries,
                     in: 10...1000,
                     step: 10
@@ -592,9 +540,13 @@ struct SettingsView: View {
                         Text(L10n.audioRetentionName(r)).tag(r)
                     }
                 }
-                Button(L10n.wipeAllAudio) {
-                    AudioRetentionSweeper.wipeAll()
-                }
+                Button(L10n.wipeAllAudio, role: .destructive) { confirmAudioWipe = true }
+                    .confirmationDialog(L10n.confirmAudioWipe, isPresented: $confirmAudioWipe) {
+                        Button(L10n.wipeAllAudio, role: .destructive) {
+                            AudioRetentionSweeper.wipeAll()
+                            NotificationCenter.default.post(name: .whisperHotDidWipeAudio, object: nil)
+                        }
+                    }
             }
 
             Section(L10n.privacyNotes) {
@@ -688,7 +640,7 @@ struct SettingsView: View {
     // MARK: - Helpers
 
     private func pathDisplay(_ path: String) -> String {
-        path.isEmpty ? "not set" : path
+        path.isEmpty ? L10n.notSet : path
     }
 
     private func refreshLaunchAtLoginState() {
@@ -704,9 +656,8 @@ struct SettingsView: View {
 
     private func pickBinary() {
         if let picked = runOpenPanel(
-            title: "Select whisper.cpp executable",
-            initial: localBinaryPath,
-            filesOnly: true
+            title: L10n.pickWhisper,
+            initial: localBinaryPath
         ) {
             localBinaryPath = picked
         }
@@ -714,24 +665,47 @@ struct SettingsView: View {
 
     private func pickModel() {
         if let picked = runOpenPanel(
-            title: "Select GGML model file",
-            initial: localModelPath,
-            filesOnly: true
+            title: L10n.pickModel,
+            initial: localModelPath
         ) {
             localModelPath = picked
         }
     }
 
-    private func runOpenPanel(title: String, initial: String, filesOnly: Bool) -> String? {
+    private func runOpenPanel(title: String, initial: String) -> String? {
         let panel = NSOpenPanel()
         panel.title = title
-        panel.canChooseFiles = filesOnly
-        panel.canChooseDirectories = !filesOnly
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.showsHiddenFiles = true
         if !initial.isEmpty {
             panel.directoryURL = URL(fileURLWithPath: initial).deletingLastPathComponent()
         }
         return panel.runModal() == .OK ? panel.url?.path : nil
+    }
+}
+
+struct SpeechLanguagePicker: View {
+    @Binding var selection: TranscriptionLanguage
+
+    var body: some View {
+        Picker(L10n.speechLanguage, selection: $selection) {
+            Text(L10n.automatic).tag(TranscriptionLanguage.auto)
+            Text("English").tag(TranscriptionLanguage.en)
+            Text("Русский").tag(TranscriptionLanguage.ru)
+            Text("Latviski").tag(TranscriptionLanguage.lv)
+            Text("Deutsch").tag(TranscriptionLanguage.de)
+            Text("Français").tag(TranscriptionLanguage.fr)
+            Text("Español").tag(TranscriptionLanguage.es)
+            Text("Italiano").tag(TranscriptionLanguage.it)
+            Text("Português").tag(TranscriptionLanguage.pt)
+            Text("Polski").tag(TranscriptionLanguage.pl)
+            Text("Türkçe").tag(TranscriptionLanguage.tr)
+            Text("Українська").tag(TranscriptionLanguage.uk)
+            Text("日本語").tag(TranscriptionLanguage.ja)
+            Text("한국어").tag(TranscriptionLanguage.ko)
+            Text("中文").tag(TranscriptionLanguage.zh)
+        }
     }
 }

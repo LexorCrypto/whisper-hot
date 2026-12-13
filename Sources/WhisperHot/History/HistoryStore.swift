@@ -1,58 +1,42 @@
 import CryptoKit
+import Darwin
 import Foundation
 
-/// Append-only transcript history persisted to
-/// `~/Library/Application Support/WhisperHot/history.bin` and encrypted
-/// at rest with AES-GCM. The symmetric key lives in the macOS Keychain
-/// (account `.historyEncryptionKey`), generated lazily on first use.
-///
-/// Off by default — MenuBarController only appends records when
-/// `Preferences.historyEnabled` is true.
+/// Newest-first transcripts, stored only when history is enabled.
 @MainActor
 final class HistoryStore {
     enum HistoryError: LocalizedError {
-        case encryptionFailed(underlying: Error)
-        case decryptionFailed(underlying: Error)
-        case storageWriteFailed(underlying: Error)
-        case storageReadFailed(underlying: Error)
-        case decodingFailed(underlying: Error)
+        case missingKey
+        case invalidKey
+        case keychainUnavailable(Error)
+        case decryptionFailed
+        case decodingFailed(Error)
 
         var errorDescription: String? {
             switch self {
-            case .encryptionFailed(let e): return "Could not encrypt history: \(e.localizedDescription)"
-            case .decryptionFailed(let e): return "Could not decrypt history: \(e.localizedDescription)"
-            case .storageWriteFailed(let e): return "Could not write history file: \(e.localizedDescription)"
-            case .storageReadFailed(let e): return "Could not read history file: \(e.localizedDescription)"
-            case .decodingFailed(let e): return "Could not decode history: \(e.localizedDescription)"
+            case .missingKey: return L10n.historyMissingKey
+            case .invalidKey: return L10n.historyInvalidKey
+            case .keychainUnavailable(let error): return L10n.historyKeychainUnavailable(error.localizedDescription)
+            case .decryptionFailed: return L10n.historyDecryptionFailed
+            case .decodingFailed(let error): return L10n.historyDecodingFailed(error.localizedDescription)
             }
         }
     }
 
     private(set) var records: [TranscriptRecord] = []
-    private var loaded = false
-
-    private let fileManager = FileManager.default
-    /// When non-nil, overrides the production Application Support path. Set
-    /// only by tests so they can encrypt/decrypt against a temporary directory
-    /// without touching the user's real history.
     private let storageDirectoryOverride: URL?
-    /// Keychain service used to look up the AES-GCM encryption key. Production
-    /// uses `Keychain.defaultService`; tests pass a unique service prefix so
-    /// generated keys cannot pollute the user's real keychain.
     private let keychainService: String
-    /// Configurable retention/cap providers. Production reads `Preferences.*`
-    /// each prune; tests inject deterministic values.
     private let retentionDaysProvider: () -> Int
     private let maxEntriesProvider: () -> Int
     private let encoder: JSONEncoder = {
-        let e = JSONEncoder()
-        e.dateEncodingStrategy = .iso8601
-        return e
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
     }()
     private let decoder: JSONDecoder = {
-        let d = JSONDecoder()
-        d.dateDecodingStrategy = .iso8601
-        return d
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
     }()
 
     init(
@@ -67,227 +51,115 @@ final class HistoryStore {
         self.maxEntriesProvider = maxEntriesProvider
     }
 
-    // MARK: - Paths
-
-    /// Throws if the Application Support directory cannot be resolved or
-    /// our subdirectory cannot be created. Surfaces the real error to
-    /// callers instead of silently degrading into a later read/write
-    /// failure with no context.
-    private func resolveStorageDirectory() throws -> URL {
-        if let override = storageDirectoryOverride {
-            if !fileManager.fileExists(atPath: override.path) {
-                try fileManager.createDirectory(at: override, withIntermediateDirectories: true)
-            }
-            return override
+    private func storageURL() throws -> URL {
+        let directory: URL
+        if let storageDirectoryOverride {
+            directory = storageDirectoryOverride
+        } else {
+            directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                     appropriateFor: nil, create: true)
+                .appendingPathComponent("WhisperHot", isDirectory: true)
         }
-        let base = try fileManager.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )
-        let dir = base.appendingPathComponent("WhisperHot", isDirectory: true)
-        if !fileManager.fileExists(atPath: dir.path) {
-            try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
-        }
-        return dir
-    }
-
-    private func resolveStorageURL() throws -> URL {
-        try resolveStorageDirectory().appendingPathComponent("history.bin")
-    }
-
-    /// Non-throwing convenience for code paths that can tolerate "no path"
-    /// (e.g., the encryption-key orphan check).
-    private var storageURLIfAvailable: URL? {
-        try? resolveStorageURL()
-    }
-
-    // MARK: - Public API
-
-    func loadIfNeeded() throws {
-        guard !loaded else { return }
-        try load()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory.appendingPathComponent("history.bin")
     }
 
     func load() throws {
-        let url: URL
-        do {
-            url = try resolveStorageURL()
-        } catch {
-            throw HistoryError.storageReadFailed(underlying: error)
+        let snapshot = try read(from: storageURL())
+        if snapshot.key == nil {
+            // Even before the first successful append, the history UI can
+            // explain an invalid existing key. Opening it never creates a key.
+            _ = try existingKey()
         }
-        guard fileManager.fileExists(atPath: url.path) else {
-            records = []
-            loaded = true
-            return
-        }
-        let ciphertext: Data
-        do {
-            ciphertext = try Data(contentsOf: url)
-        } catch {
-            throw HistoryError.storageReadFailed(underlying: error)
-        }
-        let key = try encryptionKey()
-        let plaintext: Data
-        do {
-            let box = try AES.GCM.SealedBox(combined: ciphertext)
-            plaintext = try AES.GCM.open(box, using: key)
-        } catch {
-            throw HistoryError.decryptionFailed(underlying: error)
-        }
-        do {
-            records = try decoder.decode([TranscriptRecord].self, from: plaintext)
-        } catch {
-            throw HistoryError.decodingFailed(underlying: error)
-        }
-        loaded = true
+        records = snapshot.records
     }
 
-    /// Inserts `record` at the head (newest first), prunes by retention +
-    /// max-entries policy, and persists the new state atomically.
     func append(_ record: TranscriptRecord) throws {
-        try loadIfNeeded()
-        records.insert(record, at: 0)
-        prune()
-        try persist()
-    }
-
-    func clear() throws {
-        records.removeAll()
-        loaded = true
-        let url: URL
-        do {
-            url = try resolveStorageURL()
-        } catch {
-            throw HistoryError.storageWriteFailed(underlying: error)
-        }
-        guard fileManager.fileExists(atPath: url.path) else { return }
-        do {
-            try fileManager.removeItem(at: url)
-        } catch {
-            throw HistoryError.storageWriteFailed(underlying: error)
-        }
+        try update(adding: record)
     }
 
     func pruneNow() throws {
-        try loadIfNeeded()
-        let before = records.count
-        prune()
-        if records.count != before {
-            try persist()
-        }
+        try update(adding: nil)
     }
 
-    // MARK: - Internals
+    /// Removing the file never changes the history key. unlink deliberately
+    /// refuses directories, so Clear cannot recursively delete other files.
+    func clear() throws {
+        let url = try storageURL()
+        if unlink(url.path) != 0 {
+            let code = errno
+            guard code == ENOENT else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(code)) }
+        }
+        records = []
+    }
 
-    private func prune() {
-        // Age cutoff
+    private func update(adding record: TranscriptRecord?) throws {
+        let url = try storageURL()
+        let snapshot = try read(from: url)
+        var next = snapshot.records
+        if let record { next.insert(record, at: 0) }
         let retentionDays = retentionDaysProvider()
         if retentionDays > 0 {
             let cutoff = Date().addingTimeInterval(-Double(retentionDays) * 86_400)
-            records = records.filter { $0.createdAt >= cutoff }
+            next.removeAll { $0.createdAt < cutoff }
         }
-        // Size cap
-        let maxEntries = max(maxEntriesProvider(), 1)
-        if records.count > maxEntries {
-            records = Array(records.prefix(maxEntries))
+        next = Array(next.prefix(max(1, maxEntriesProvider())))
+        if record != nil || next.count != snapshot.records.count {
+            let key = try snapshot.key ?? keyForFirstWrite()
+            let sealed = try AES.GCM.seal(encoder.encode(next), using: key)
+            guard let ciphertext = sealed.combined else { throw CocoaError(.fileWriteUnknown) }
+            try ciphertext.write(to: url, options: .atomic)
         }
+        // Publish only after a successful disk operation. A failed reload,
+        // append, prune or clear cannot replace the last committed records.
+        records = next
     }
 
-    private func persist() throws {
-        let url: URL
-        do {
-            url = try resolveStorageURL()
-        } catch {
-            throw HistoryError.storageWriteFailed(underlying: error)
-        }
-        let plaintext: Data
-        do {
-            plaintext = try encoder.encode(records)
-        } catch {
-            throw HistoryError.storageWriteFailed(underlying: error)
-        }
-        let key = try encryptionKey()
+    private func read(from url: URL) throws -> (records: [TranscriptRecord], key: SymmetricKey?) {
         let ciphertext: Data
         do {
-            let sealed = try AES.GCM.seal(plaintext, using: key)
-            guard let combined = sealed.combined else {
-                throw NSError(
-                    domain: "WhisperHot.HistoryStore",
-                    code: -2,
-                    userInfo: [NSLocalizedDescriptionKey: "AES.GCM returned nil combined payload"]
-                )
-            }
-            ciphertext = combined
+            ciphertext = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return ([], nil)
+        }
+        guard let key = try existingKey() else { throw HistoryError.missingKey }
+        let plaintext: Data
+        do {
+            plaintext = try AES.GCM.open(AES.GCM.SealedBox(combined: ciphertext), using: key)
         } catch {
-            throw HistoryError.encryptionFailed(underlying: error)
+            throw HistoryError.decryptionFailed
         }
         do {
-            try ciphertext.write(to: url, options: [.atomic])
+            return (try decoder.decode([TranscriptRecord].self, from: plaintext), key)
         } catch {
-            throw HistoryError.storageWriteFailed(underlying: error)
+            throw HistoryError.decodingFailed(error)
         }
     }
 
-    /// Loads the AES-GCM key from the Keychain, generating + storing a new
-    /// 256-bit random key ONLY on a genuine first-use path (Keychain empty
-    /// AND history.bin not yet on disk). Any other state — Keychain read
-    /// error, length mismatch, or orphaned history.bin with a missing key
-    /// — is surfaced so we never silently replace a key that would leave
-    /// existing ciphertext un-decryptable.
-    private func encryptionKey() throws -> SymmetricKey {
-        // Step 1: try to fetch the existing key. Distinguish between
-        // "item genuinely not there" and "Keychain hiccuped".
-        let existing: Data?
+    private func existingKey() throws -> SymmetricKey? {
+        let data: Data?
         do {
-            existing = try Keychain.readData(account: .historyEncryptionKey, service: keychainService)
-        } catch Keychain.KeychainError.itemNotFound {
-            existing = nil
+            data = try Keychain.historyKey(service: keychainService)
         } catch {
-            throw HistoryError.encryptionFailed(underlying: error)
+            throw HistoryError.keychainUnavailable(error)
         }
+        return try data.map(validateKey)
+    }
 
-        // Step 2: if we got a key back, validate length and return it.
-        if let existing {
-            guard existing.count == 32 else {
-                throw HistoryError.decryptionFailed(
-                    underlying: NSError(
-                        domain: "WhisperHot.HistoryStore",
-                        code: -3,
-                        userInfo: [
-                            NSLocalizedDescriptionKey: "History encryption key is \(existing.count) bytes; expected 32. Use Settings → History → Clear all to reset."
-                        ]
-                    )
-                )
-            }
-            return SymmetricKey(data: existing)
-        }
-
-        // Step 3: no key in the Keychain. Safe to mint a new one ONLY if
-        // history.bin also does not exist. Otherwise the existing
-        // ciphertext would be orphaned forever.
-        if let url = storageURLIfAvailable, fileManager.fileExists(atPath: url.path) {
-            throw HistoryError.decryptionFailed(
-                underlying: NSError(
-                    domain: "WhisperHot.HistoryStore",
-                    code: -4,
-                    userInfo: [
-                        NSLocalizedDescriptionKey: "History encryption key is missing from the Keychain but history.bin exists. The existing history cannot be decrypted. Use Settings → History → Clear all to delete it and start fresh."
-                    ]
-                )
-            )
-        }
-
-        // Step 4: genuine first use. Mint, persist, return.
-        let newKey = SymmetricKey(size: .bits256)
-        let keyData = newKey.withUnsafeBytes { Data($0) }
-        precondition(keyData.count == 32, "SymmetricKey size: .bits256 must yield 32 bytes")
+    private func keyForFirstWrite() throws -> SymmetricKey {
+        if let key = try existingKey() { return key }
+        let generated = SymmetricKey(size: .bits256)
+        let stored: Data
         do {
-            try Keychain.saveData(keyData, account: .historyEncryptionKey, service: keychainService)
+            stored = try Keychain.addHistoryKeyIfAbsent(generated.withUnsafeBytes { Data($0) }, service: keychainService)
         } catch {
-            throw HistoryError.encryptionFailed(underlying: error)
+            throw HistoryError.keychainUnavailable(error)
         }
-        return newKey
+        return try validateKey(stored)
+    }
+
+    private func validateKey(_ data: Data) throws -> SymmetricKey {
+        guard data.count == 32 else { throw HistoryError.invalidKey }
+        return SymmetricKey(data: data)
     }
 }

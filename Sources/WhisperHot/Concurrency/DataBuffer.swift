@@ -1,18 +1,29 @@
 import Foundation
 
-/// Thread-safe byte accumulator used by subprocess pipe drain handlers.
-/// Wraps a `Data` value in NSLock so that `readabilityHandler` callbacks
-/// (which fire on private dispatch queues) can append concurrently and the
-/// `terminationHandler` can snapshot the result without tripping Swift 6
-/// Sendable captures on a local `var Data`.
+/// Retains a bounded prefix while subprocess pipes continue to drain.
 final class DataBuffer: @unchecked Sendable {
     private let lock = NSLock()
+    private let limit: Int
     private var storage = Data()
+    private var overflow = false
 
-    func append(_ chunk: Data) {
+    // The setup UI displays only the beginning of a Homebrew diagnostic.
+    init(limit: Int = 4096) { self.limit = limit }
+
+    @discardableResult
+    func append(_ chunk: Data) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        storage.append(chunk)
+        let remaining = limit - storage.count
+        storage.append(chunk.prefix(remaining))
+        if chunk.count > remaining { overflow = true }
+        return !overflow
+    }
+
+    var exceededLimit: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return overflow
     }
 
     func snapshot() -> Data {

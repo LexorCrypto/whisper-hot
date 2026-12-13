@@ -26,8 +26,32 @@ enum L10n {
     // MARK: - Settings sections
     static var recording: String { lang == .ru ? "Запись" : "Recording" }
     static var postProcessing: String { lang == .ru ? "Обработка" : "Post-processing" }
-    static var hotkey: String { lang == .ru ? "Горячие клавиши" : "Hotkey" }
-    static var historyPrivacy: String { lang == .ru ? "История и приватность" : "History & Privacy" }
+    static var hotkey: String { lang == .ru ? "Горячие клавиши" : "Shortcuts" }
+
+    static var optionalFeatures: String { lang == .ru ? "Дополнительные возможности" : "Optional features" }
+    static var fnPurpose: String { lang == .ru ? "Нужно для записи по клавише Fn. Для обычного сочетания разрешение не требуется." : "Only required for the Fn key. Standard shortcuts work without it." }
+    static var fnSystemHint: String { lang == .ru ? "Если Fn также открывает эмодзи или системную диктовку, выберите «Нет действия» в настройках клавиатуры macOS." : "If Fn opens Emoji or Dictation, choose Do Nothing for the globe key in macOS Keyboard settings." }
+    static var openInputMonitoring: String { lang == .ru ? "Открыть настройки мониторинга ввода" : "Open Input Monitoring settings" }
+    static var vocabulary: String { lang == .ru ? "Словарь" : "Dictionary" }
+    static var confirmReplacementReset: String { lang == .ru ? "Заменить ваш словарь стандартным?" : "Replace your dictionary with the defaults?" }
+    static var confirmAudioWipe: String { lang == .ru ? "Удалить все сохранённые аудиозаписи с этого Mac?" : "Delete all saved recordings from this Mac?" }
+    static var replaceFrom: String { lang == .ru ? "Исходное слово" : "Original word" }
+    static var replaceTo: String { lang == .ru ? "Замена" : "Replacement" }
+    static var pickWhisper: String { lang == .ru ? "Выберите whisper-cli" : "Choose whisper-cli" }
+    static var pickModel: String { lang == .ru ? "Выберите модель GGML" : "Choose a GGML model" }
+    static var appName: String { lang == .ru ? "Приложение" : "App name" }
+    static var activeShortcut: String { lang == .ru ? "Сейчас работает" : "Active shortcut" }
+    static var speechLanguage: String { lang == .ru ? "Язык речи" : "Spoken language" }
+    static var automatic: String { lang == .ru ? "Авто" : "Automatic" }
+    static var needModifier: String { lang == .ru ? "Нужна ⌘, ⌥ или ⌃" : "Use ⌘, ⌥ or ⌃" }
+    static var pressKeys: String { lang == .ru ? "Введите сочетание…" : "Press shortcut…" }
+    static var confirmRuleReset: String { lang == .ru ? "Заменить ваши правила стандартными?" : "Replace your rules with the defaults?" }
+    static var removeRow: String { lang == .ru ? "Удалить строку" : "Remove row" }
+
+    static func days(_ value: Int) -> String {
+        if lang == .ru { return value == 1 ? "1 день" : "\(value) дней" }
+        return value == 1 ? "1 day" : "\(value) days"
+    }
 
     // MARK: - Recording tab
     static var language: String { lang == .ru ? "Язык" : "Language" }
@@ -35,34 +59,44 @@ enum L10n {
     static var afterTranscription: String { lang == .ru ? "После транскрипции" : "After transcription" }
     static var autoPasteToggle: String { lang == .ru ? "Автоматически вставлять в активное приложение" : "Auto-paste into the active app" }
     static var soundChimesToggle: String { lang == .ru ? "Звуковые сигналы" : "Play sound chimes" }
-    static var autoPasteHint: String { lang == .ru ? "Для авто-вставки нужно разрешение Accessibility. Если текст не вставляется, откройте Системные настройки → Конфиденциальность → Универсальный доступ и включите WhisperHot." : "Auto-paste requires Accessibility permission. If nothing pastes, open System Settings → Privacy & Security → Accessibility and re-enable WhisperHot." }
+    static var autoPasteHint: String { lang == .ru ? "Для автовставки нужен универсальный доступ. Если окно сменится, текст останется в буфере обмена." : "Auto-paste requires Accessibility. If focus changes, the text stays on the clipboard." }
     static var indicator: String { lang == .ru ? "Индикатор" : "Indicator" }
     static var style: String { lang == .ru ? "Стиль" : "Style" }
     static var startup: String { lang == .ru ? "Автозапуск" : "Startup" }
+    static var loginPending: String { lang == .ru ? "Разрешите автозапуск в системных настройках в разделе «Основные» → «Объекты входа»." : "Approve WhisperHot in System Settings → General → Login Items." }
+    static var loginNotFound: String { lang == .ru ? "Перенесите WhisperHot в «Программы» и повторите попытку." : "Move WhisperHot to Applications and try again." }
+    static var loginUnknown: String { lang == .ru ? "Не удалось проверить автозапуск." : "The login item status is unavailable." }
     static var launchAtLogin: String { lang == .ru ? "Запускать при входе в систему" : "Launch at login" }
     static var interfaceLanguage: String { lang == .ru ? "Язык интерфейса" : "Interface language" }
 
-    // MARK: - Providers tab
-    static var service: String { lang == .ru ? "Сервис" : "Service" }
+    // MARK: - Local models
     static var model: String { lang == .ru ? "Модель" : "Model" }
-    static var save: String { lang == .ru ? "Сохранить" : "Save" }
-    static var delete: String { lang == .ru ? "Удалить" : "Delete" }
     static var choose: String { lang == .ru ? "Выбрать…" : "Choose…" }
     static var clear: String { lang == .ru ? "Очистить" : "Clear" }
-    static var binary: String { lang == .ru ? "Бинарный файл" : "Binary" }
-    static var ggmlModel: String { lang == .ru ? "GGML модель" : "GGML model" }
-    static var localWhisperHint: String { lang == .ru ? "Установите через Homebrew (`brew install whisper-cpp`) или соберите из исходников, затем скачайте GGML модель с huggingface.co/ggerganov/whisper.cpp." : "Install via Homebrew (`brew install whisper-cpp`) or build from source, then download a GGML model from huggingface.co/ggerganov/whisper.cpp." }
+    static var binary: String { lang == .ru ? "Программа" : "Executable" }
+    static var ggmlModel: String { lang == .ru ? "Модель GGML" : "GGML model" }
     static var notSet: String { lang == .ru ? "не задано" : "not set" }
 
+    static func presetName(_ preset: PostProcessingPreset) -> String {
+        switch preset {
+        case .cleanup: return lang == .ru ? "Пунктуация и слова-паразиты" : "Punctuation and filler words"
+        case .emailStyle: return lang == .ru ? "Деловое письмо" : "Professional email"
+        case .slackCasual: return lang == .ru ? "Сообщение в чате" : "Casual chat"
+        case .technical: return lang == .ru ? "Технический текст" : "Technical writing"
+        case .translateEnglish: return lang == .ru ? "Перевод на английский" : "Translate to English"
+        case .custom: return lang == .ru ? "Своя инструкция" : "Custom instruction"
+        }
+    }
+
     // MARK: - Post-processing tab
-    static var llmCleanup: String { lang == .ru ? "LLM-обработка" : "LLM cleanup" }
+    static var llmCleanup: String { lang == .ru ? "Правка текста" : "Text editing" }
     static var llmCleanupToggle: String { lang == .ru ? "Обрабатывать текст с помощью llama.cpp" : "Process text with llama.cpp" }
     static var llmCleanupHint: String { lang == .ru ? "Локальная модель llama.cpp может убрать слова-паразиты, изменить стиль или перевести текст." : "A local llama.cpp model can remove filler words, adjust the tone, or translate the transcript." }
-    static var preset: String { lang == .ru ? "Пресет" : "Preset" }
+    static var preset: String { lang == .ru ? "Стиль текста" : "Writing style" }
     static var customSystemPrompt: String { lang == .ru ? "Пользовательский системный промпт" : "Custom system prompt" }
-    static var contextRouting: String { lang == .ru ? "Контекстный роутинг" : "Context routing" }
+    static var contextRouting: String { lang == .ru ? "Правила для приложений" : "App rules" }
     static var contextRoutingToggle: String { lang == .ru ? "Автовыбор пресета по активному приложению" : "Auto-select preset based on active app" }
-    static var contextRoutingHint: String { lang == .ru ? "Пресет подбирается автоматически по приложению, в которое вы диктуете (Slack = казуально, Mail = формально). Правила настраиваются ниже." : "When enabled, the preset is chosen automatically based on the app you're dictating into (e.g. Slack = casual, Mail = formal). You can customize the rules below." }
+    static var contextRoutingHint: String { lang == .ru ? "Выберите, как обрабатывать текст для каждого приложения." : "Choose how to edit text for each destination app." }
     static var addRule: String { lang == .ru ? "Добавить правило…" : "Add rule..." }
     static var resetToDefaults: String { lang == .ru ? "Сбросить по умолчанию" : "Reset to defaults" }
     static var bundleIDTip: String { lang == .ru ? "Совет: чтобы узнать bundle ID приложения, выполните в Терминале: osascript -e 'id of app \"Имя\"'" : "Tip: to find an app's bundle ID, run in Terminal: osascript -e 'id of app \"AppName\"'" }
@@ -72,10 +106,10 @@ enum L10n {
     static var shortcutUnavailable: String { lang == .ru ? "Недоступно — используйте кнопку записи" : "Unavailable — use the record button" }
     static var shortcut: String { lang == .ru ? "Сочетание клавиш" : "Shortcut" }
     static var reset: String { lang == .ru ? "Сбросить" : "Reset" }
-    static var fnKeyExperimental: String { lang == .ru ? "Клавиша Fn (экспериментально)" : "Fn key (experimental)" }
-    static var useFnKey: String { lang == .ru ? "Использовать Fn (🌐) вместо хоткея" : "Use Fn (🌐) key instead" }
-    static var hotkeyActiveHint: String { lang == .ru ? "Нажмите на поле и введите новую комбинацию. Нужен хотя бы один модификатор (⌘/⌥/⌃/⇧). Esc для отмены." : "Click the field and press a new combo. Requires at least one modifier (⌘/⌥/⌃/⇧). Press ⎋ to cancel." }
-    static var fnActiveHint: String { lang == .ru ? "Fn (🌐) активна — комбинация выше отключена. Выключите Fn чтобы использовать обычный хоткей." : "The Fn (🌐) transport is active — the combo above is disabled. Turn off the Fn toggle below to use a regular key combo." }
+    static var fnKeyExperimental: String { lang == .ru ? "Клавиша Fn" : "Fn key" }
+    static var useFnKey: String { lang == .ru ? "Запускать и останавливать запись клавишей Fn" : "Use Fn to start and stop recording" }
+    static var hotkeyActiveHint: String { lang == .ru ? "Нажмите на поле и введите сочетание с ⌘, ⌥ или ⌃. Esc отменяет ввод." : "Click the field and press a shortcut with ⌘, ⌥ or ⌃. Press Esc to cancel." }
+    static var fnActiveHint: String { lang == .ru ? "Выключите Fn, чтобы изменить сочетание клавиш." : "Turn off Fn to change the shortcut." }
 
     // MARK: - History & Privacy tab
     static var transcriptHistory: String { lang == .ru ? "История транскриптов" : "Transcript history" }
@@ -89,7 +123,6 @@ enum L10n {
     static var wipeAllAudio: String { lang == .ru ? "Удалить все аудиозаписи" : "Wipe all recorded audio now" }
     static var privacyNotes: String { lang == .ru ? "Заметки о приватности" : "Privacy notes" }
     static var localProcessingPrivacy: String { lang == .ru ? "Распознавание речи и обработка текста выполняются на этом Mac." : "Speech recognition and text processing run on this Mac." }
-    static var onboardingTitle: String { lang == .ru ? "Настройка WhisperHot" : "Set Up WhisperHot" }
     static var microphonePurpose: String { lang == .ru ? "Разрешите WhisperHot записывать речь для диктовки." : "Allow WhisperHot to record your voice for dictation." }
     static var accessibilityPurpose: String { lang == .ru ? "Это разрешение нужно для автовставки текста в активное приложение." : "Allows automatic pasting into the active application." }
     static var privacyClipboard: String { lang == .ru ? "Результат попадает в системный буфер обмена, в том числе при выключенной автовставке. Менеджеры буфера могут сохранить копию." : "Results go to the system clipboard even with auto-paste off. Clipboard managers can keep a copy." }
@@ -101,6 +134,16 @@ enum L10n {
     static var retryCopied: String { lang == .ru ? "Результат скопирован" : "Transcript copied" }
     static var privacyFiles: String { lang == .ru ? "WAV-файлы хранятся в ~/Library/Caches/WhisperHot/recordings/. Ключ шифрования истории хранится в Связке ключей этого Mac." : "WAV files are stored in ~/Library/Caches/WhisperHot/recordings/. The history encryption key stays in this Mac’s Keychain." }
 
+    static var editMenu: String { lang == .ru ? "Правка" : "Edit" }
+    static var windowMenu: String { lang == .ru ? "Окно" : "Window" }
+    static var undo: String { lang == .ru ? "Отменить" : "Undo" }
+    static var redo: String { lang == .ru ? "Повторить" : "Redo" }
+    static var cut: String { lang == .ru ? "Вырезать" : "Cut" }
+    static var copy: String { lang == .ru ? "Скопировать" : "Copy" }
+    static var paste: String { lang == .ru ? "Вставить" : "Paste" }
+    static var selectAll: String { lang == .ru ? "Выбрать всё" : "Select All" }
+    static var close: String { lang == .ru ? "Закрыть окно" : "Close Window" }
+
     // MARK: - Menu items
     static var startRecording: String { lang == .ru ? "Начать запись" : "Start Recording" }
     static var stopRecording: String { lang == .ru ? "Остановить запись" : "Stop Recording" }
@@ -109,14 +152,12 @@ enum L10n {
     static var openWhisperHot: String { lang == .ru ? "Открыть WhisperHot" : "Open WhisperHot" }
     static var history: String { lang == .ru ? "История" : "History" }
     static var about: String { lang == .ru ? "О WhisperHot" : "About WhisperHot" }
-    static var permissions: String { lang == .ru ? "Разрешения и настройка…" : "Permissions & Onboarding…" }
+    static var permissions: String { lang == .ru ? "Разрешения…" : "Permissions…" }
     static var quit: String { lang == .ru ? "Завершить WhisperHot" : "Quit WhisperHot" }
-    static var stop: String { lang == .ru ? "Стоп" : "Stop" }
 
     // MARK: - Main window
-    static var mainGroupOverview: String { lang == .ru ? "Обзор" : "Overview" }
     static var mainGroupSettings: String { lang == .ru ? "Настройки" : "Settings" }
-    static var mainGroupData: String { lang == .ru ? "Данные и доступ" : "Data & Access" }
+    static var mainGroupData: String { lang == .ru ? "Система" : "System" }
     static var speechModel: String { lang == .ru ? "Модель речи" : "Speech model" }
     static var modelNotConfigured: String { lang == .ru ? "Не настроена" : "Not configured" }
     static var dictationDestination: String { lang == .ru ? "Куда попадёт текст" : "Text destination" }
@@ -124,29 +165,24 @@ enum L10n {
     static func targetIfFocused(_ app: String) -> String {
         lang == .ru ? "\(app), если останется активным" : "\(app), if it stays in focus"
     }
-    static var mainDashboard: String { lang == .ru ? "Главная" : "Dashboard" }
+    static var cancelRecognition: String { lang == .ru ? "Отменить распознавание" : "Cancel transcription" }
+    static var recognitionCancelled: String { lang == .ru ? "Распознавание отменено. Запись можно повторить." : "Transcription cancelled. You can retry the recording." }
+    static var mainDashboard: String { lang == .ru ? "Диктовка" : "Dictation" }
     static var mainPrivacySettings: String { lang == .ru ? "Приватность" : "Privacy" }
-    static var mainSetup: String { lang == .ru ? "Настройка" : "Setup" }
-    static var mainFirstRunReady: String { lang == .ru ? "Можно записывать" : "Ready to record" }
-    static var mainFirstRunNeedsAttention: String { lang == .ru ? "Осталось закончить настройку" : "Finish setup to record" }
+    static var mainSetup: String { lang == .ru ? "Разрешения" : "Permissions" }
     static var mainStatusReady: String { lang == .ru ? "Готов к записи" : "Ready to record" }
     static var mainStatusRecording: String { lang == .ru ? "Идёт запись" : "Recording" }
-    static var mainStatusTranscribing: String { lang == .ru ? "Транскрибирую" : "Transcribing" }
+    static var mainStatusTranscribing: String { lang == .ru ? "Распознаю речь" : "Transcribing" }
     static var mainLocalReady: String { lang == .ru ? "Whisper готов к диктовке" : "Whisper is ready for dictation" }
-    static var mainLocalNotReady: String { lang == .ru ? "Требуется настройка Whisper" : "Whisper needs setup" }
+    static var mainLocalNotReady: String { lang == .ru ? "Настройте Whisper" : "Set up Whisper" }
     static var mainOpenSettings: String { lang == .ru ? "Открыть настройки" : "Open Settings" }
-    static var mainConfigureProviders: String { lang == .ru ? "Настроить Whisper" : "Set Up Whisper" }
-    static var mainOpenProviders: String { lang == .ru ? "Открыть настройки модели" : "Open Model Settings" }
+    static var mainConfigureProviders: String { lang == .ru ? "Выбрать или установить модель" : "Choose or install a model" }
     static var mainMicPermission: String { lang == .ru ? "Микрофон" : "Microphone" }
     static var mainAccessibilityPermission: String { lang == .ru ? "Универсальный доступ" : "Accessibility" }
-    static var mainInputMonitoringPermission: String { lang == .ru ? "Input Monitoring" : "Input Monitoring" }
+    static var mainInputMonitoringPermission: String { lang == .ru ? "Мониторинг ввода" : "Input Monitoring" }
     static var mainGranted: String { lang == .ru ? "Разрешено" : "Granted" }
-    static var mainNotGranted: String { lang == .ru ? "Не разрешено" : "Not granted" }
-    static var mainDenied: String { lang == .ru ? "Запрещено" : "Denied" }
-    static var mainNotRequested: String { lang == .ru ? "Не запрошено" : "Not requested" }
     static var mainRequestAccess: String { lang == .ru ? "Запросить доступ" : "Request Access" }
     static var mainOpenSystemSettings: String { lang == .ru ? "Открыть системные настройки" : "Open System Settings" }
-    static var mainReadyPill: String { lang == .ru ? "Готово" : "Ready" }
     static var mainLocalProviderMissingDetail: String { lang == .ru ? "Установите Whisper и модель речи или укажите пути к существующим файлам." : "Install Whisper and a speech model, or select the files you already have." }
 
     // MARK: - Recording / transcription banners (status menu)
@@ -249,8 +285,8 @@ enum L10n {
     // MARK: - Indicator styles
     static func indicatorStyleName(_ s: IndicatorStyle) -> String {
         switch s {
-        case .minimal: return lang == .ru ? "Минимальный" : "Minimal"
-        case .medium: return lang == .ru ? "Средний" : "Medium"
+        case .minimal: return lang == .ru ? "Маленький" : "Small"
+        case .medium: return lang == .ru ? "Стандартный" : "Standard"
         }
     }
 

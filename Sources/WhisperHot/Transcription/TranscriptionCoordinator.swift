@@ -28,17 +28,6 @@ struct TranscriptionCoordinator: Sendable {
         case success(TranscriptionResult)
         case noSpeech
         case failure(String)
-
-        /// Compact tag for log lines. Avoids dumping the full transcript or
-        /// failure message into NSLog while still distinguishing happy vs
-        /// sad path in retrospective hang investigations.
-        var logTag: String {
-            switch self {
-            case .success: return "success"
-            case .noSpeech: return "no-speech"
-            case .failure: return "failure"
-            }
-        }
     }
 
     func run(audioURL: URL, options: TranscriptionOptions) async -> Outcome {
@@ -79,7 +68,7 @@ struct TranscriptionCoordinator: Sendable {
             try Task.checkCancellation()
             return .success(finalResult)
         } catch {
-            NSLog("WhisperHot: pipeline phase=stt-failed %@", error.localizedDescription)
+            NSLog("WhisperHot: pipeline phase=stt-failed")
             return .failure(error.localizedDescription)
         }
     }

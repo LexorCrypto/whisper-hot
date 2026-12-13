@@ -8,16 +8,15 @@ import SwiftUI
 ///   status item also flips its SF Symbol to signal recording state.
 /// - Panel is non-activating, appears on all Spaces, survives Stage Manager
 ///   and Spaces transitions, and never steals focus from the target app.
-/// - Stays above every other window for the whole recording: `.statusBar`
-///   level floats over normal windows, and front is re-asserted on each app
-///   activation so a newly activated app can never cover the HUD.
+/// - Floats above normal windows and repositions on app and Space changes.
+///   System panels at a higher window level can still cover it.
 @MainActor
 final class IndicatorController {
-    private let viewModel: IndicatorViewModel
+    let viewModel: IndicatorViewModel
     private var panel: NSPanel?
     /// Observes app activations while the panel is visible so we can re-raise
     /// it above any window that a newly activated app brings forward.
-    private var activationObserver: NSObjectProtocol?
+    private var workspaceObservers: [NSObjectProtocol] = []
 
     init(rmsProvider: @escaping () -> Float) {
         self.viewModel = IndicatorViewModel(rmsProvider: rmsProvider)
@@ -43,7 +42,7 @@ final class IndicatorController {
         installKeepOnTopObserver()
     }
 
-    /// Switch to transcribing mode: keep panel visible with waiting animation.
+    /// Keep the panel visible with the final recording duration.
     func showTranscribing() {
         viewModel.startTranscribing()
         // Panel stays visible — no hide/show cycle
@@ -60,23 +59,27 @@ final class IndicatorController {
     /// another app (or a late high-level window) can still cover the HUD, so
     /// we re-assert front on each app activation while the panel is visible.
     private func installKeepOnTopObserver() {
-        guard activationObserver == nil else { return }
-        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.panel?.orderFrontRegardless()
+        guard workspaceObservers.isEmpty else { return }
+        let center = NSWorkspace.shared.notificationCenter
+        workspaceObservers = [NSWorkspace.didActivateApplicationNotification,
+                              NSWorkspace.activeSpaceDidChangeNotification].map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let panel = self.panel, self.viewModel.mode != .idle else { return }
+                    self.positionOnScreen(panel: panel)
+                    panel.orderFrontRegardless()
+                }
             }
         }
     }
 
     private func removeKeepOnTopObserver() {
-        if let activationObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
-            self.activationObserver = nil
-        }
+        for token in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(token) }
+        workspaceObservers.removeAll()
+    }
+
+    deinit {
+        for token in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(token) }
     }
 
     // MARK: - Panel construction

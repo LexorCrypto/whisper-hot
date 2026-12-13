@@ -24,7 +24,7 @@ final class HistoryStoreTests: XCTestCase {
             try? FileManager.default.removeItem(at: dir)
         }
         if let service = testKeychainService {
-            try? Keychain.delete(account: .historyEncryptionKey, service: service)
+            try removeHistoryTestKey(service: service)
         }
         tempDir = nil
         testKeychainService = nil
@@ -97,15 +97,16 @@ final class HistoryStoreTests: XCTestCase {
         try writer.append(makeRecord(text: "orphan"))
         XCTAssertTrue(FileManager.default.fileExists(atPath: historyFile.path))
 
-        try Keychain.delete(account: .historyEncryptionKey, service: testKeychainService)
+        try removeHistoryTestKey(service: testKeychainService)
 
         let reader = makeStore()
         XCTAssertThrowsError(try reader.load()) { error in
-            guard case HistoryStore.HistoryError.decryptionFailed = error else {
-                XCTFail("expected .decryptionFailed for orphan history, got \(error)")
+            guard case HistoryStore.HistoryError.missingKey = error else {
+                XCTFail("expected .missingKey for orphan history, got \(error)")
                 return
             }
         }
+        XCTAssertNil(try Keychain.historyKey(service: testKeychainService))
     }
 
     // MARK: - Key length validation
@@ -115,15 +116,65 @@ final class HistoryStoreTests: XCTestCase {
         // any history exists. HistoryStore must reject it instead of using
         // the corrupted bytes.
         let badKey = Data(repeating: 0x42, count: 16) // 16 bytes, not 32
-        try Keychain.saveData(badKey, account: .historyEncryptionKey, service: testKeychainService)
+        _ = try Keychain.addHistoryKeyIfAbsent(badKey, service: testKeychainService)
 
         let store = makeStore()
+        XCTAssertThrowsError(try store.load()) { error in
+            guard case HistoryStore.HistoryError.invalidKey = error else {
+                return XCTFail("Opening empty history should explain the malformed key")
+            }
+        }
         XCTAssertThrowsError(try store.append(makeRecord())) { error in
-            guard case HistoryStore.HistoryError.decryptionFailed = error else {
-                XCTFail("expected .decryptionFailed for bad key length, got \(error)")
+            guard case HistoryStore.HistoryError.invalidKey = error else {
+                XCTFail("expected .invalidKey for bad key length, got \(error)")
                 return
             }
         }
+    }
+
+    func testRestoredKeyReloadsExistingHistoryAfterAppendFailed() throws {
+        let store = makeStore()
+        try store.append(makeRecord(text: "original"))
+        let originalFile = try Data(contentsOf: historyFile)
+        let originalKey = try XCTUnwrap(Keychain.historyKey(service: testKeychainService))
+        try removeHistoryTestKey(service: testKeychainService)
+        _ = try Keychain.addHistoryKeyIfAbsent(Data(repeating: 0x42, count: 16), service: testKeychainService)
+
+        XCTAssertThrowsError(try store.append(makeRecord(text: "failed"))) { error in
+            XCTAssertTrue(error.localizedDescription.contains(Keychain.historyAccount))
+        }
+        XCTAssertEqual(store.records.map(\.text), ["original"])
+        XCTAssertEqual(try Data(contentsOf: historyFile), originalFile)
+
+        try removeHistoryTestKey(service: testKeychainService)
+        _ = try Keychain.addHistoryKeyIfAbsent(originalKey, service: testKeychainService)
+        try store.load()
+        try store.append(makeRecord(text: "recovered"))
+        XCTAssertEqual(store.records.map(\.text), ["recovered", "original"])
+    }
+
+    func testUnreadableHistoryDoesNotGetReplacedByCachedRecords() throws {
+        let store = makeStore()
+        try store.append(makeRecord(text: "valid"))
+        let damaged = Data([0, 1, 2])
+        try damaged.write(to: historyFile)
+        XCTAssertThrowsError(try store.load())
+        XCTAssertThrowsError(try store.append(makeRecord(text: "failed")))
+        XCTAssertEqual(try Data(contentsOf: historyFile), damaged)
+        XCTAssertEqual(store.records.map(\.text), ["valid"])
+    }
+
+    func testFailedClearPreservesCacheAndDirectoryContents() throws {
+        let store = makeStore()
+        try store.append(makeRecord(text: "valid"))
+        try FileManager.default.removeItem(at: historyFile)
+        try FileManager.default.createDirectory(at: historyFile, withIntermediateDirectories: false)
+        let otherFile = historyFile.appendingPathComponent("unrelated")
+        try Data([42]).write(to: otherFile)
+
+        XCTAssertThrowsError(try store.clear())
+        XCTAssertEqual(store.records.map(\.text), ["valid"])
+        XCTAssertEqual(try Data(contentsOf: otherFile), Data([42]))
     }
 
     // MARK: - Pruning
@@ -170,7 +221,9 @@ final class HistoryStoreTests: XCTestCase {
         try store.append(makeRecord(text: "ephemeral"))
         XCTAssertTrue(FileManager.default.fileExists(atPath: historyFile.path))
 
+        let key = try XCTUnwrap(Keychain.historyKey(service: testKeychainService))
         try store.clear()
+        XCTAssertEqual(try Keychain.historyKey(service: testKeychainService), key)
         XCTAssertTrue(store.records.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: historyFile.path))
     }

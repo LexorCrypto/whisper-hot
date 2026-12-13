@@ -248,15 +248,26 @@ public enum Preferences {
     /// use "zero means unset" semantics here — `registerDefaults()` guarantees
     /// this is always populated on first read.
     static var hotkeyKeyCode: Int {
-        UserDefaults.standard.integer(forKey: Key.hotkeyKeyCode)
+        validKeyCode(UserDefaults.standard.integer(forKey: Key.hotkeyKeyCode))
+    }
+
+    static func validKeyCode(_ code: Int) -> Int {
+        (0...127).contains(code) ? code : Defaults.hotkeyKeyCode
     }
 
     /// Carbon modifier mask (cmdKey | optionKey | …). A zero mask is invalid
     /// for a global hotkey (would let a lone keypress fire anywhere), so we
     /// substitute the default.
     static var hotkeyModifiers: Int {
-        let raw = UserDefaults.standard.integer(forKey: Key.hotkeyModifiers)
-        return raw == 0 ? Defaults.hotkeyModifiers : raw
+        validModifiers(UserDefaults.standard.integer(forKey: Key.hotkeyModifiers))
+    }
+
+    static func validModifiers(_ raw: Int) -> Int {
+        let valid = cmdKey | optionKey | controlKey
+        guard raw >= 0, raw & valid != 0, raw & ~(valid | shiftKey) == 0 else {
+            return Defaults.hotkeyModifiers
+        }
+        return raw
     }
 
     static var hotkeyCombo: HotkeyManager.Combo {

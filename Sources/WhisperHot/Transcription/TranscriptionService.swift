@@ -1,6 +1,6 @@
 import Foundation
 
-/// Language hint for recognition. Each provider maps `.auto` to its own detection option.
+/// Language hint for local speech recognition.
 enum TranscriptionLanguage: String, Codable, Equatable {
     case auto
     case en
@@ -23,30 +23,12 @@ struct TranscriptionOptions: Equatable {
     var language: TranscriptionLanguage = .auto
     /// Optional prompt to bias the transcription (names, domain terms, etc.).
     var prompt: String? = nil
-    /// Optional model override. If nil, the provider uses its init-time default.
-    var model: String? = nil
 }
 
 struct TranscriptionResult: Equatable, Sendable {
     let text: String
     let providerModel: String
-    /// Optional provenance for post-processing that ran AFTER the provider's
-    /// transcribe() returned. Providers themselves never set this — it is
-    /// populated by MenuBarController when LLMPostProcessor is enabled, so
-    /// downstream code (and Block 13 history) can distinguish three states
-    /// cleanly instead of string-concatenating everything into providerModel.
-    var postProcessing: PostProcessingOutcome?
-    /// True when FallbackTranscriptionService used local whisper because
-    /// the cloud provider was offline. Signals to MenuBarController:
-    /// skip post-processing (LLM also needs network) and show a banner.
-    var usedOfflineFallback: Bool
-
-    init(text: String, providerModel: String, postProcessing: PostProcessingOutcome? = nil, usedOfflineFallback: Bool = false) {
-        self.text = text
-        self.providerModel = providerModel
-        self.postProcessing = postProcessing
-        self.usedOfflineFallback = usedOfflineFallback
-    }
+    var postProcessing: PostProcessingOutcome? = nil
 }
 
 /// What happened to a transcript after the raw STT result was handed off to

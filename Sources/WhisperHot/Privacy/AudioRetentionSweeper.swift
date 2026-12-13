@@ -33,79 +33,39 @@ enum AudioRetentionSweeper {
         guard let maxAge = Preferences.audioRetention.sweepMaxAgeSeconds else { return }
         guard let dir = recordingsDirectory else { return }
 
-        let now = Date()
-        let fm = FileManager.default
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey]
-        guard let enumerator = fm.enumerator(
-            at: dir,
-            includingPropertiesForKeys: keys,
-            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
-        ) else { return }
-
-        var deleted = 0
-        while let url = enumerator.nextObject() as? URL {
-            if url.standardizedFileURL == activeRecordingURL?.standardizedFileURL {
-                continue
-            }
-            let values = try? url.resourceValues(forKeys: Set(keys))
-            guard values?.isRegularFile == true else { continue }
-            guard let modified = values?.contentModificationDate else { continue }
-            let age = now.timeIntervalSince(modified)
-            if age >= maxAge {
-                do {
-                    try fm.removeItem(at: url)
-                    deleted += 1
-                } catch {
-                    NSLog("WhisperHot: failed to delete stale audio \(url.lastPathComponent) → \(error.localizedDescription)")
-                }
-            }
-        }
-        if deleted > 0 {
-            NSLog("WhisperHot: retention sweep removed \(deleted) audio file(s)")
-        }
+        removeRecordings(in: dir, olderThan: Date().addingTimeInterval(-maxAge), keeping: activeRecordingURL)
     }
 
-    /// Delete every file in the recordings directory. Used by the
-    /// Settings "Wipe now" button (with `includingActive: false`, which
-    /// preserves a running session) and by AppDelegate's terminate
-    /// handler for `.untilQuit` retention (with `includingActive: true`,
-    /// which removes every trace regardless of state — shutdown is the
-    /// whole point of that policy).
     static func wipeAll(includingActive: Bool = false) {
         guard let dir = recordingsDirectory else { return }
-        let fm = FileManager.default
-        guard let contents = try? fm.contentsOfDirectory(
-            at: dir,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else { return }
+        removeRecordings(in: dir, olderThan: nil, keeping: includingActive ? nil : activeRecordingURL)
+    }
 
-        var deleted = 0
-        for url in contents {
-            if !includingActive,
-               url.standardizedFileURL == activeRecordingURL?.standardizedFileURL {
-                continue
+    /// The cache may also contain unrelated files or directories. Only the
+    /// recorder's UUID-named, regular WAV files belong to this operation.
+    static func removeRecordings(in directory: URL, olderThan cutoff: Date?, keeping active: URL?) {
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey]
+        guard (try? directory.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+              let urls = try? FileManager.default.contentsOfDirectory(
+                at: directory, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
+              ) else { return }
+        for url in urls {
+            guard url.pathExtension.lowercased() == "wav",
+                  UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil,
+                  url.standardizedFileURL != active?.standardizedFileURL,
+                  let values = try? url.resourceValues(forKeys: keys),
+                  values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+            if let cutoff {
+                guard let modified = values.contentModificationDate, modified <= cutoff else { continue }
             }
-            do {
-                try fm.removeItem(at: url)
-                deleted += 1
-            } catch {
-                NSLog("WhisperHot: failed to wipe \(url.lastPathComponent) → \(error.localizedDescription)")
-            }
-        }
-        if deleted > 0 {
-            NSLog("WhisperHot: retention wipe removed \(deleted) audio file(s)")
+            delete(url)
         }
     }
 
-    /// Delete a specific file. Safe to call for non-existent URLs.
     static func delete(_ url: URL) {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: url.path) else { return }
-        do {
-            try fm.removeItem(at: url)
-        } catch {
-            NSLog("WhisperHot: failed to delete \(url.lastPathComponent) → \(error.localizedDescription)")
+        // unlink cannot recursively remove a directory swapped in after enumeration.
+        if unlink(url.path) != 0, errno != ENOENT {
+            NSLog("WhisperHot: could not delete cached recording (%d)", errno)
         }
     }
 }

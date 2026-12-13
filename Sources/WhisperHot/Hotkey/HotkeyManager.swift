@@ -57,9 +57,11 @@ final class HotkeyManager {
     @discardableResult
     func register(combo: Combo = .defaultCombo) -> Bool {
         dispatchPrecondition(condition: .onQueue(.main))
+        if registeredCombo == combo { return true }
+        let previous = registeredCombo
         unregister()
 
-        installEventHandlerIfNeeded()
+        guard installEventHandlerIfNeeded() else { return false }
 
         // Primary hotkey (e.g. ⌥⌘5)
         let id = EventHotKeyID(signature: Self.signature, id: Self.hotkeyID)
@@ -76,6 +78,9 @@ final class HotkeyManager {
         if status != noErr {
             NSLog("WhisperHot: RegisterEventHotKey failed with OSStatus \(status)")
             removeEventHandler()
+            // The previous binding is still the best available fallback if
+            // another app has claimed the requested combination.
+            if let previous { register(combo: previous) }
             return false
         }
         self.hotkeyRef = ref
@@ -125,9 +130,9 @@ final class HotkeyManager {
 
     // MARK: - Private
 
-    private func installEventHandlerIfNeeded() {
+    private func installEventHandlerIfNeeded() -> Bool {
         dispatchPrecondition(condition: .onQueue(.main))
-        guard eventHandlerRef == nil else { return }
+        guard eventHandlerRef == nil else { return true }
 
         var spec = EventTypeSpec(
             eventClass: OSType(kEventClassKeyboard),
@@ -187,9 +192,10 @@ final class HotkeyManager {
         )
         if status != noErr {
             NSLog("WhisperHot: InstallEventHandler failed with OSStatus \(status)")
-            return
+            return false
         }
         self.eventHandlerRef = ref
+        return ref != nil
     }
 
     private func removeEventHandler() {

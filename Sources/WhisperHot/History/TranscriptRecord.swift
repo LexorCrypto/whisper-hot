@@ -43,14 +43,6 @@ struct TranscriptRecord: Codable, Identifiable, Hashable, Sendable {
         }
     }
 
-    var firstLine: String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let newlineRange = trimmed.range(of: "\n") {
-            return String(trimmed[..<newlineRange.lowerBound])
-        }
-        return trimmed
-    }
-
     /// First N newline-delimited lines joined back with newlines, for list
     /// row previews. SwiftUI's `.lineLimit` only bounds layout wrap, not
     /// semantic lines — so we compute the real lines here.
